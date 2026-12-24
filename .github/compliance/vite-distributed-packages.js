@@ -6,8 +6,9 @@ import { dirname, isAbsolute, join, parse, resolve } from 'node:path';
 const LICENSE_FILE = /^(?:licen[cs]e|copying|notice)(?:[._-].*)?$/i;
 
 function packageRoot(moduleId) {
-  const cleanId = moduleId.split('?')[0];
-  if (!isAbsolute(cleanId)) return null;
+  const raw = moduleId.split('?')[0];
+  if (!raw || raw.startsWith('\0')) return null;
+  const cleanId = isAbsolute(raw) ? raw : resolve(raw);
   let current = dirname(cleanId);
   const filesystemRoot = parse(current).root;
   while (current !== filesystemRoot) {
@@ -25,15 +26,34 @@ function repositoryUrl(repository) {
 
 export function distributedPackages() {
   const roots = new Set();
+  const recordModule = (moduleId) => {
+    if (typeof moduleId !== 'string') return;
+    const root = packageRoot(moduleId);
+    if (root) roots.add(root);
+  };
   return {
     name: 'zyyk-distributed-package-inventory',
     apply: 'build',
     generateBundle(_options, bundle) {
+      if (typeof this.getModuleIds === 'function') {
+        for (const moduleId of this.getModuleIds()) {
+          recordModule(moduleId);
+        }
+      }
       for (const output of Object.values(bundle)) {
-        if (output.type !== 'chunk') continue;
-        for (const moduleId of Object.keys(output.modules)) {
-          const root = packageRoot(moduleId);
-          if (root) roots.add(root);
+        if (output.type === 'chunk') {
+          for (const moduleId of Object.keys(output.modules)) {
+            recordModule(moduleId);
+          }
+        } else if (output.type === 'asset') {
+          if (Array.isArray(output.originalFileNames)) {
+            for (const fileName of output.originalFileNames) {
+              recordModule(fileName);
+            }
+          }
+          if (typeof output.originalFileName === 'string') {
+            recordModule(output.originalFileName);
+          }
         }
       }
     },

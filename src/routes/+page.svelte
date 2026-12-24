@@ -5,13 +5,16 @@
     createEmptyProject,
     createEmptyTranslation,
     createVariant,
+    findDivergentDuplicateUnits,
     newId,
     parseLyricsLocally,
+    propagateTranslationToDuplicates,
     selectedVariant,
     syncExactDuplicateTranslations,
     translationLines,
   } from '#lib/domain/lyrics.ts';
   import {
+    activeTranslationSublineIndex,
     cueNeighborLimits,
     cueContextAtTime,
     createSubtitleExport,
@@ -21,6 +24,10 @@
     sortedCues,
     type SubtitleFormat,
   } from '#lib/domain/sync.ts';
+  import Icon from '#lib/components/ui/Icon.svelte';
+  import Menu from '#lib/components/ui/Menu.svelte';
+  import ModalShell from '#lib/components/ui/ModalShell.svelte';
+  import SegmentedControl from '#lib/components/ui/SegmentedControl.svelte';
   import {
     chooseAudioFile,
     chooseExportPath,
@@ -712,7 +719,52 @@
     return true;
   }
 
+  const divergentDuplicateCounts = $derived.by(() => {
+    const counts = new Map<string, number>();
+    const buckets = new Map<string, TranslationUnit[]>();
+    for (const group of project.alignmentGroups) {
+      const unit = translationFor(group);
+      if (!unit) continue;
+      const lines = sourcesFor(group)
+        .filter((source) => source.kind === 'line')
+        .map((source) => source.text.trim());
+      if (lines.length === 0 || lines.every((line) => line.length === 0)) continue;
+      const key = lines.join('\n');
+      const bucket = buckets.get(key);
+      if (bucket) bucket.push(unit);
+      else buckets.set(key, [unit]);
+    }
+    for (const units of buckets.values()) {
+      if (units.length < 2) continue;
+      const textFreq = new Map<string, number>();
+      for (const unit of units) {
+        const text = selectedVariant(unit)?.text ?? '';
+        textFreq.set(text, (textFreq.get(text) ?? 0) + 1);
+      }
+      for (const unit of units) {
+        const text = selectedVariant(unit)?.text ?? '';
+        const divergent = units.length - (textFreq.get(text) ?? 0);
+        if (divergent > 0) counts.set(unit.id, divergent);
+      }
+    }
+    return counts;
+  });
+
+  function syncDuplicatesFrom(unit: TranslationUnit) {
+    finishEdit();
+    if (findDivergentDuplicateUnits(project, unit.id).length === 0) return;
+    remember(t('syncDuplicates'));
+    const updated = propagateTranslationToDuplicates(project, unit.id);
+    if (updated > 0) {
+      touch();
+      notify(t('duplicatesUpdated', { count: updated }));
+    } else {
+      discardUnchangedCheckpoint();
+    }
+  }
+
   async function saveCurrent(silent = false): Promise<boolean> {
+    finishEdit();
     if (activeSave) {
       saveRequested = true;
       return activeSave;
@@ -1658,41 +1710,127 @@
 
 {#snippet vaultCreateInput(depth: number)}
   <div class="vault-create-input" style={`margin-left:${depth * 15}px`}>
-    <input bind:value={createName} placeholder={createMode === 'project' ? t('projectName') : t('folderName')} onkeydown={(event) => { if (event.key === 'Enter') void confirmCreate(); if (event.key === 'Escape') createMode = null; }} onblur={() => { if (!createName.trim()) createMode = null; }} />
-    <button onclick={() => createMode = null} aria-label={t('cancel')}>×</button>
+    <input
+      bind:value={createName}
+      aria-label={createMode === 'project' ? t('projectName') : t('folderName')}
+      placeholder={createMode === 'project' ? t('projectName') : t('folderName')}
+      onkeydown={(event) => { if (event.key === 'Enter') void confirmCreate(); if (event.key === 'Escape') createMode = null; }}
+      onblur={() => { if (!createName.trim()) createMode = null; }}
+    />
+    <button type="button" class="icon-button" onclick={() => createMode = null} aria-label={t('cancel')}>
+      <Icon name="close" size={14} />
+    </button>
   </div>
 {/snippet}
 
 <main class="app-shell" class:vault-closed={!vaultOpen} class:details-open={detailsOpen}>
   <header class="topbar">
-    <div class="brand">
-      <button class="icon-button" onclick={() => vaultOpen = !vaultOpen} aria-label={t('toggleVault')} title={t('toggleVault')}>☰</button>
-      <strong>ZYYK VERSE</strong>
+    <div class="topbar-left">
+      <button
+        type="button"
+        class="icon-button"
+        aria-pressed={vaultOpen}
+        onclick={() => vaultOpen = !vaultOpen}
+        aria-label={t('toggleVault')}
+        title={t('toggleVault')}
+      >
+        <Icon name="dock_to_right" size={16} />
+      </button>
+      <div class="brand">
+        <Icon name="lyrics" size={16} class="brand-icon" />
+        <strong>ZYYK VERSE</strong>
+        <span class="brand-divider" aria-hidden="true">|</span>
+        <span class="brand-project" title={project.metadata.title}>{project.metadata.title}</span>
+      </div>
     </div>
-    <div class="top-actions">
-      <div class="history-actions" aria-label={t('changeHistory')}>
-        <button onclick={undo} disabled={!canUndo} aria-label={t('undo', { label: undoLabel })} title={t('undoTitle', { label: undoLabel })}>
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 7 4 12l5 5M5 12h8a6 6 0 0 1 6 6" /></svg>
+
+    <div class="topbar-center">
+      <div class="history-actions" role="group" aria-label={t('changeHistory')}>
+        <button
+          type="button"
+          class="icon-button"
+          onclick={undo}
+          disabled={!canUndo}
+          aria-label={t('undo', { label: undoLabel })}
+          title={t('undoTitle', { label: undoLabel })}
+        >
+          <Icon name="undo" size={16} />
         </button>
-        <button onclick={redo} disabled={!canRedo} aria-label={t('redo', { label: redoLabel })} title={t('redoTitle', { label: redoLabel })}>
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m15 7 5 5-5 5m4-5h-8a6 6 0 0 0-6 6" /></svg>
+        <button
+          type="button"
+          class="icon-button"
+          onclick={redo}
+          disabled={!canRedo}
+          aria-label={t('redo', { label: redoLabel })}
+          title={t('redoTitle', { label: redoLabel })}
+        >
+          <Icon name="redo" size={16} />
         </button>
       </div>
-      <span class:dirty class="save-state"><i></i>{saving ? t('saving') : dirty ? t('unsavedChanges') : t('saved')}</span>
+    </div>
+
+    <div class="topbar-right">
+      <span class:dirty class="save-state" role="status">
+        <Icon name={saving ? 'sync' : dirty ? 'edit_note' : 'check_circle'} size={14} />
+        <span>{saving ? t('saving') : dirty ? t('unsavedChanges') : t('saved')}</span>
+      </span>
+      <span class="topbar-divider" aria-hidden="true"></span>
       <label class="locale-select" aria-label={t('interfaceLanguage')} title={t('interfaceLanguage')}>
-        <span aria-hidden="true">文</span>
-        <select value={locale} onchange={(event) => setLocale(event.currentTarget.value)}>
+        <Icon name="translate" size={14} />
+        <select class="nle-select" value={locale} onchange={(event) => setLocale(event.currentTarget.value)}>
           {#each supportedLocales as option}<option value={option}>{translate(option, 'languageName')}</option>{/each}
         </select>
       </label>
-      <button class="button quiet" onclick={() => saveCurrent(false)} disabled={saving}>{t('saveNow')}</button>
+      <button type="button" class="button secondary-sm" onclick={() => saveCurrent(false)} disabled={saving}>
+        <Icon name="save" size={14} />
+        <span>{t('saveNow')}</span>
+      </button>
+      <button
+        type="button"
+        class="button primary secondary-sm"
+        onclick={openExportModal}
+        disabled={!activeTrack?.cues.length}
+      >
+        <Icon name="download" size={14} />
+        <span>{t('exportAction')}</span>
+      </button>
     </div>
   </header>
 
   {#if vaultOpen}
     <aside class="vault-panel">
-      <div class="panel-title"><strong>{vaultPath?.split('/').at(-1) ?? t('vaultFallback')}</strong><div class="vault-create"><button class="icon-button" onclick={() => newMenuOpen = !newMenuOpen} title={t('createInVault')} aria-label={t('createFileOrFolder')}>＋</button>{#if newMenuOpen}<div class="vault-new-menu"><button onclick={() => beginCreate('project')}>{t('newProject')}</button><button onclick={() => beginCreate('folder')}>{t('newFolder')}</button></div>{/if}</div></div>
-      <div class="vault-search"><svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.5" cy="8.5" r="5.25"/><path d="m12.5 12.5 4 4"/></svg><input bind:value={vaultSearch} aria-label={t('searchVault')} placeholder={t('search')} /></div>
+      <div class="panel-title">
+        <strong>{vaultPath?.split('/').at(-1) ?? t('vaultFallback')}</strong>
+        <div class="vault-create">
+          <button
+            type="button"
+            class="icon-button"
+            aria-haspopup="menu"
+            aria-expanded={newMenuOpen}
+            onclick={() => newMenuOpen = !newMenuOpen}
+            title={t('createInVault')}
+            aria-label={t('createFileOrFolder')}
+          >
+            <Icon name="add" size={16} />
+          </button>
+          {#if newMenuOpen}
+            <Menu ariaLabel={t('createFileOrFolder')} class="vault-new-menu" onclose={() => newMenuOpen = false}>
+              <button type="button" role="menuitem" onclick={() => beginCreate('project')}>
+                <Icon name="note_add" size={15} />
+                <span>{t('newProject')}</span>
+              </button>
+              <button type="button" role="menuitem" onclick={() => beginCreate('folder')}>
+                <Icon name="create_new_folder" size={15} />
+                <span>{t('newFolder')}</span>
+              </button>
+            </Menu>
+          {/if}
+        </div>
+      </div>
+      <div class="vault-search">
+        <Icon name="search" size={15} />
+        <input bind:value={vaultSearch} aria-label={t('searchVault')} placeholder={t('search')} />
+      </div>
       <nav class="file-tree" class:dragging={vaultDragActive} class:drop-target={vaultDropTarget === vaultPath} aria-label={t('vaultFiles')} data-vault-drop={vaultPath ?? undefined} oncontextmenu={(event) => openVaultContextMenu(event, null)}>
         {#if createMode && createPlacement.index === 0}{@render vaultCreateInput(createPlacement.depth)}{/if}
         {#if flatVaultEntries.length === 0 && !createMode}<p class="vault-empty">{t('emptyVault')}</p>{/if}
@@ -1704,14 +1842,32 @@
               <input bind:value={renameName} aria-label={t('renameItem', { name: item.entry.name })} onkeydown={(event) => { if (event.key === 'Enter') void confirmRename(item.entry); if (event.key === 'Escape') cancelRename(); }} onblur={() => void confirmRename(item.entry)} />
             </div>
           {:else if item.entry.kind === 'folder'}
-            <button class="tree-row folder" class:selected-folder={selectedFolderPath === item.entry.path} class:drop-target={vaultDropTarget === item.entry.path} class:drag-source={draggedVaultPath === item.entry.path && vaultDragActive} data-vault-drop={item.entry.path} aria-expanded={item.expanded} onpointerdown={(event) => beginVaultDrag(event, item.entry.path)} oncontextmenu={(event) => openVaultContextMenu(event, item.entry)} onclick={() => { if (!suppressVaultClick) toggleVaultFolder(item.entry.path); }}><span class="tree-guides" style={`width:${item.depth * 15}px`}></span><span class:expanded={item.expanded} class="folder-chevron">›</span><span class="tree-name">{item.entry.name}</span></button>
+            <button type="button" class="tree-row folder" class:selected-folder={selectedFolderPath === item.entry.path} class:drop-target={vaultDropTarget === item.entry.path} class:drag-source={draggedVaultPath === item.entry.path && vaultDragActive} data-vault-drop={item.entry.path} aria-expanded={item.expanded} onpointerdown={(event) => beginVaultDrag(event, item.entry.path)} oncontextmenu={(event) => openVaultContextMenu(event, item.entry)} onclick={() => { if (!suppressVaultClick) toggleVaultFolder(item.entry.path); }}>
+              <span class="tree-guides" style={`width:${item.depth * 15}px`}></span>
+              <span class:expanded={item.expanded} class="folder-chevron">
+                <Icon name="chevron_right" size={14} />
+              </span>
+              <Icon name={item.expanded ? 'folder_open' : 'folder'} size={14} class="tree-file-icon" />
+              <span class="tree-name">{item.entry.name}</span>
+            </button>
           {:else}
-            <button class="tree-row project-file" class:selected={filePath === item.entry.path} class:drag-source={draggedVaultPath === item.entry.path && vaultDragActive} onpointerdown={(event) => beginVaultDrag(event, item.entry.path)} oncontextmenu={(event) => openVaultContextMenu(event, item.entry)} onclick={() => { if (!suppressVaultClick) void openVaultFile(item.entry.path); }}><span class="tree-guides" style={`width:${item.depth * 15}px`}></span><span class="tree-spacer"></span><span class="tree-name">{item.entry.name}</span>{#if filePath === item.entry.path}<i class:dirty></i>{/if}</button>
+            <button type="button" class="tree-row project-file" class:selected={filePath === item.entry.path} class:drag-source={draggedVaultPath === item.entry.path && vaultDragActive} onpointerdown={(event) => beginVaultDrag(event, item.entry.path)} oncontextmenu={(event) => openVaultContextMenu(event, item.entry)} onclick={() => { if (!suppressVaultClick) void openVaultFile(item.entry.path); }}>
+              <span class="tree-guides" style={`width:${item.depth * 15}px`}></span>
+              <span class="tree-spacer"></span>
+              <Icon name="description" size={14} class="tree-file-icon" />
+              <span class="tree-name">{item.entry.name}</span>
+              {#if filePath === item.entry.path && dirty}
+                <span class="project-dirty-badge" title={t('unsavedChanges')}>*</span>
+              {/if}
+            </button>
           {/if}
           {#if createMode && createPlacement.index === itemIndex + 1}{@render vaultCreateInput(createPlacement.depth)}{/if}
         {/each}
       </nav>
-      <button class="vault-action" onclick={selectVault}>{t('changeVaultFolder')}</button>
+      <button type="button" class="vault-action" onclick={selectVault}>
+        <Icon name="folder_open" size={14} />
+        <span>{t('changeVaultFolder')}</span>
+      </button>
     </aside>
   {/if}
 
@@ -1719,26 +1875,56 @@
     <header class="document-header">
       <div class="title-group">
         <input bind:value={project.metadata.title} onfocus={() => beginEdit('title', t('titleEdit'))} onbeforeinput={() => beginEdit('title', t('titleEdit'))} onblur={endEdit} oninput={touch} aria-label={t('songTitle')} />
-        {#if project.metadata.artist || project.metadata.album}<span>{[project.metadata.artist, project.metadata.album].filter(Boolean).join(' · ')}</span>{/if}
+        {#if project.metadata.artist || project.metadata.album}
+          <span class="title-meta">{[project.metadata.artist, project.metadata.album].filter(Boolean).join(' — ')}</span>
+        {/if}
       </div>
-      <div class="progress"><span>{t('completedProgress', { completed: completedCount, total: project.translations.length })}</span><strong>{progress}%</strong><i><b style:width={`${progress}%`}></b></i></div>
-      <button class="button quiet document-details-button" class:active={detailsOpen} onclick={() => detailsOpen = !detailsOpen}>{t('details')}</button>
+      <div class="progress">
+        <span class="tabular-nums">{t('completedProgress', { completed: completedCount, total: project.translations.length })}</span>
+        <strong class="tabular-nums">{progress}%</strong>
+        <span class="progress-track"><span class="progress-fill" style:transform={`scaleX(${progress / 100})`}></span></span>
+      </div>
+      <button
+        type="button"
+        class="button quiet document-details-button"
+        class:active={detailsOpen}
+        aria-pressed={detailsOpen}
+        onclick={() => detailsOpen = !detailsOpen}
+      >
+        <Icon name="dock_to_left" size={15} />
+        <span>{t('details')}</span>
+      </button>
     </header>
 
     {#if project.alignmentGroups.length === 0}
       <div class="empty-state">
-        <div class="empty-icon">≡</div>
+        <div class="empty-icon">
+          <Icon name="subject" size={24} />
+        </div>
         <h1>{t('startWithOriginal')}</h1>
         <p>{t('emptyStateDescription')}</p>
         <div class="empty-actions">
-          <button class="button primary" onclick={() => addLine()}>{t('writeLineByLine')}</button>
-          <button class="button quiet" onclick={() => { importTitle = project.metadata.title; showImport = true; }}>{t('pasteFullLyrics')}</button>
+          <button type="button" class="button primary" onclick={() => addLine()}>
+            <Icon name="add" size={15} />
+            <span>{t('writeLineByLine')}</span>
+          </button>
+          <button type="button" class="button" onclick={() => { importTitle = project.metadata.title; showImport = true; }}>
+            <Icon name="content_paste" size={15} />
+            <span>{t('pasteFullLyrics')}</span>
+          </button>
         </div>
       </div>
     {:else}
       <div class="column-headings">
         <div><strong>{t('original')}</strong></div>
-        <div><strong>{t('translation')}</strong><label class="editor-zoom-control" title={t('editorZoomTitle')}>{t('zoom')} <input type="range" min="1" max="1.4" step="0.05" value={editorZoom} oninput={(event) => updateEditorZoom(Number(event.currentTarget.value))} aria-label={t('editorZoomLabel')} /><output>{Math.round(editorZoom * 100)}%</output></label></div>
+        <div>
+          <strong>{t('translation')}</strong>
+          <label class="editor-zoom-control" title={t('editorZoomTitle')}>
+            <span>{t('zoom')}</span>
+            <input type="range" min="1" max="1.4" step="0.05" value={editorZoom} oninput={(event) => updateEditorZoom(Number(event.currentTarget.value))} aria-label={t('editorZoomLabel')} />
+            <output class="tabular-nums">{Math.round(editorZoom * 100)}%</output>
+          </label>
+        </div>
       </div>
       <div class="editor-scroll">
         {#each project.alignmentGroups as group, index (group.id)}
@@ -1746,104 +1932,199 @@
           {@const unit = translationFor(group)}
           {#if index > 0 && (sources[0]?.kind === 'line' || sourceFor(project.alignmentGroups[index - 1].sourceSegmentIds[0])?.kind === 'line')}
             <div class="row-insert">
-              <button onclick={() => addLine(project.alignmentGroups[index - 1].id)} title={t('addLineHere')} aria-label={t('addOriginalBetween')}>＋</button>
+              <button type="button" onclick={() => addLine(project.alignmentGroups[index - 1].id)} title={t('addLineHere')} aria-label={t('addOriginalBetween')}>
+                <Icon name="add" size={14} />
+              </button>
             </div>
           {/if}
           {#if sources[0]?.kind === 'section'}
             <div class="section-row">
-              <span></span>
-              <input value={sources[0].label ?? ''} placeholder={t('section')} onfocus={() => beginEdit(`section-${sources[0].id}`, t('sectionEdit'))} onbeforeinput={() => beginEdit(`section-${sources[0].id}`, t('sectionEdit'))} onblur={endEdit} oninput={(event) => { sources[0].label = (event.currentTarget as HTMLInputElement).value; touch(); }} />
-              <span></span>
-              <button onclick={() => deleteGroup(group)} aria-label={t('deleteSection')}>×</button>
+              <span class="section-rule" aria-hidden="true"></span>
+              <input value={sources[0].label ?? ''} aria-label={t('section')} placeholder={t('section')} onfocus={() => beginEdit(`section-${sources[0].id}`, t('sectionEdit'))} onbeforeinput={() => beginEdit(`section-${sources[0].id}`, t('sectionEdit'))} onblur={endEdit} oninput={(event) => { sources[0].label = (event.currentTarget as HTMLInputElement).value; touch(); }} />
+              <span class="section-rule" aria-hidden="true"></span>
+              <button type="button" class="section-delete" onclick={() => deleteGroup(group)} aria-label={t('deleteSection')}>
+                <Icon name="close" size={14} />
+              </button>
             </div>
           {:else if unit}
-            <article class="lyric-row" class:selected={selectedGroupId === group.id} class:playhead-current={playheadCurrentGroupId === group.id} class:playhead-previous={playheadPreviousGroupId === group.id} data-status={unit.status} data-group-id={group.id}>
+            {@const isPlayheadGroup = playheadCurrentGroupId === group.id}
+            {@const activeSublineIndex = isPlayheadGroup
+              ? activeTranslationSublineIndex(
+                  group,
+                  unit,
+                  playheadContext.current,
+                  currentTime,
+                  activeCuesSorted.filter((cue) => groupForCue(cue)?.id === group.id),
+                )
+              : null}
+            {@const divergentCount = divergentDuplicateCounts.get(unit.id) ?? 0}
+            <article class="lyric-row" class:selected={selectedGroupId === group.id} class:playhead-current={isPlayheadGroup} class:playhead-previous={playheadPreviousGroupId === group.id} data-status={unit.status} data-group-id={group.id}>
               <div class="line-gutter">
-                <button onclick={(event) => { event.stopPropagation(); seekToGroup(group); }} title={t('goToTimeline')} aria-label={t('goToLineTimeline', { line: lineNumber(index) })}>{lineNumber(index)}</button>
+                <button type="button" onclick={(event) => { event.stopPropagation(); seekToGroup(group); }} title={t('goToTimeline')} aria-label={t('goToLineTimeline', { line: lineNumber(index) })}>{lineNumber(index)}</button>
               </div>
               <div class="original-cell">
                 <div class="original-lines">
                   {#each sources as source (source.id)}
                     <div class="line-text original-text">
                       <textarea data-source-id={source.id} rows="1" value={source.text} onfocus={(event) => { selectedGroupId = group.id; beginEdit(`source-${source.id}`, t('originalEdit')); scheduleTextareaResize(event.currentTarget); }} onbeforeinput={() => beginEdit(`source-${source.id}`, t('originalEdit'))} onblur={endEdit} oninput={(event) => { updateOriginal(source, event.currentTarget.value); scheduleTextareaResize(event.currentTarget); }} aria-label={t('originalText', { line: lineNumber(index) })}></textarea>
-                      <button class="copy-line" onclick={(event) => { event.stopPropagation(); void copyLine(source.text, 'original'); }} title={t('copyOriginalLine')} aria-label={t('copyOriginal', { line: lineNumber(index) })}>⧉</button>
+                      <button type="button" class="copy-line" onclick={(event) => { event.stopPropagation(); void copyLine(source.text, 'original'); }} title={t('copyOriginalLine')} aria-label={t('copyOriginal', { line: lineNumber(index) })}>
+                        <Icon name="content_copy" size={14} />
+                      </button>
                     </div>
                   {/each}
                 </div>
-                <button class="row-delete" onclick={(event) => { event.stopPropagation(); deleteGroup(group); }} title={t('deleteVerse')} aria-label={t('deleteVerse')}>×</button>
+                <button type="button" class="row-delete" onclick={(event) => { event.stopPropagation(); deleteGroup(group); }} title={t('deleteVerse')} aria-label={t('deleteVerse')}>
+                  <Icon name="close" size={14} />
+                </button>
               </div>
               <div class="translation-cell">
-                <button class="add-translation-line" onclick={(event) => { event.stopPropagation(); addTranslationLine(group, translationLines(unit).length - 1); }} title={t('addTranslationSubline')} aria-label={t('addTranslationSublineFor', { line: lineNumber(index) })}>＋</button>
+                <button type="button" class="add-translation-line" onclick={(event) => { event.stopPropagation(); addTranslationLine(group, translationLines(unit).length - 1); }} title={t('addTranslationSubline')} aria-label={t('addTranslationSublineFor', { line: lineNumber(index) })}>
+                  <Icon name="add" size={15} />
+                </button>
                 <div class="translation-content">
                   <div class="translation-sublines">
                     {#each translationLines(unit) as translationLine, translationLineIndex}
                       {@const translationLineId = translationTargetId(unit, translationLineIndex)}
                       {@const translationLineCue = cueForTranslationLine(group, translationLineIndex)}
-                      <div class="translation-subline" class:timed={Boolean(translationLineCue)}>
+                      <div
+                        class="translation-subline"
+                        class:timed={Boolean(translationLineCue)}
+                        class:playhead-subline-current={activeSublineIndex === translationLineIndex}
+                      >
                         <div class="line-text translation-text">
                           <textarea data-translation-line-id={translationLineId} rows="1" value={translationLine} placeholder={translationLineIndex === 0 ? t('writeTranslation') : t('continueTranslation')} onfocus={(event) => { selectedGroupId = group.id; beginTranslationEdit(unit, `translation-${unit.id}-${translationLineIndex}`); scheduleTextareaResize(event.currentTarget); }} onbeforeinput={() => beginTranslationEdit(unit, `translation-${unit.id}-${translationLineIndex}`)} onblur={endEdit} onkeydown={(event) => { if (event.key === 'Enter') { event.preventDefault(); addTranslationLine(group, translationLineIndex); } }} oninput={(event) => { const value = event.currentTarget.value.replace(/\r?\n/g, ' '); event.currentTarget.value = value; updateTranslationLine(unit, translationLineIndex, value); scheduleTextareaResize(event.currentTarget); }} aria-label={t('translationSublineLabel', { line: lineNumber(index), subline: translationLineIndex + 1 })}></textarea>
-                          <button class="copy-line" onclick={(event) => { event.stopPropagation(); void copyLine(translationLine, 'translation'); }} title={t('copySubline')} aria-label={t('copySublineNumber', { number: translationLineIndex + 1 })}>⧉</button>
+                          <button type="button" class="copy-line" onclick={(event) => { event.stopPropagation(); void copyLine(translationLine, 'translation'); }} title={t('copySubline')} aria-label={t('copySublineNumber', { number: translationLineIndex + 1 })}>
+                            <Icon name="content_copy" size={14} />
+                          </button>
                         </div>
                         <div class="row-timing" class:timed={Boolean(translationLineCue)}>
-                          {#if translationLineCue}<button class="time-readout" onclick={(event) => { event.stopPropagation(); seekTo(translationLineCue.startUs / 1_000_000); }}>{formatClock(translationLineCue.startUs / 1_000_000, true)} → {formatClock(translationLineCue.endUs / 1_000_000, true)}</button>{:else}<span class="time-placeholder" aria-hidden="true">{t('noTiming')}</span>{/if}
+                          {#if translationLineCue}
+                            <button type="button" class="time-readout tabular-nums" onclick={(event) => { event.stopPropagation(); seekTo(translationLineCue.startUs / 1_000_000); }}>
+                              {formatClock(translationLineCue.startUs / 1_000_000, true)} - {formatClock(translationLineCue.endUs / 1_000_000, true)}
+                            </button>
+                          {:else}
+                            <span class="time-placeholder" aria-hidden="true">{t('noTiming')}</span>
+                          {/if}
                           <div class="timing-controls">
-                            <button onclick={(event) => { event.stopPropagation(); setCueBoundary(group, 'start', translationLineIndex); }} title={t('setSublineIn')}>{t('inPoint')}</button>
-                            <button onclick={(event) => { event.stopPropagation(); setCueBoundary(group, 'end', translationLineIndex); }} title={t('setSublineOut')}>{t('outPoint')}</button>
-                            {#if translationLineCue}<button class="remove-timing" onclick={(event) => { event.stopPropagation(); removeCue(group, translationLineIndex); }} title={t('removeTiming')} aria-label={t('removeTiming')}>×</button>{/if}
+                            <button type="button" onclick={(event) => { event.stopPropagation(); setCueBoundary(group, 'start', translationLineIndex); }} title={t('setSublineIn')}>{t('inPoint')}</button>
+                            <button type="button" onclick={(event) => { event.stopPropagation(); setCueBoundary(group, 'end', translationLineIndex); }} title={t('setSublineOut')}>{t('outPoint')}</button>
+                            {#if translationLineCue}
+                              <button type="button" class="remove-timing" onclick={(event) => { event.stopPropagation(); removeCue(group, translationLineIndex); }} title={t('removeTiming')} aria-label={t('removeTiming')}>
+                                <Icon name="close" size={14} />
+                              </button>
+                            {/if}
                           </div>
                         </div>
-                        {#if translationLines(unit).length > 1}<button class="remove-translation-line" onclick={(event) => { event.stopPropagation(); deleteTranslationLine(group, translationLineIndex); }} title={t('removeSubline')} aria-label={t('removeSublineNumber', { number: translationLineIndex + 1 })}>×</button>{/if}
-                        <button class="insert-translation-line" onclick={(event) => { event.stopPropagation(); addTranslationLine(group, translationLineIndex); }} title={t('addSublineBelow')} aria-label={t('addSublineAfter', { number: translationLineIndex + 1 })}>＋</button>
+                        {#if translationLines(unit).length > 1}
+                          <button type="button" class="remove-translation-line" onclick={(event) => { event.stopPropagation(); deleteTranslationLine(group, translationLineIndex); }} title={t('removeSubline')} aria-label={t('removeSublineNumber', { number: translationLineIndex + 1 })}>
+                            <Icon name="close" size={14} />
+                          </button>
+                        {/if}
+                        <button type="button" class="insert-translation-line" onclick={(event) => { event.stopPropagation(); addTranslationLine(group, translationLineIndex); }} title={t('addSublineBelow')} aria-label={t('addSublineAfter', { number: translationLineIndex + 1 })}>
+                          <Icon name="add" size={13} />
+                        </button>
                       </div>
                     {/each}
                   </div>
                   <div class="row-meta">
-                    <div class="line-state-actions"><button class:active={unit.status === 'review'} onclick={(event) => { event.stopPropagation(); setStatus(unit, unit.status === 'review' ? 'pending' : 'review'); }}>{t('review')}</button><button class:active={unit.status === 'completed'} onclick={(event) => { event.stopPropagation(); setStatus(unit, unit.status === 'completed' ? 'pending' : 'completed'); }}>✓ {t('completed')}</button></div>
+                    <div class="line-state-actions">
+                      <button type="button" class="review-btn" class:active={unit.status === 'review'} aria-pressed={unit.status === 'review'} onclick={(event) => { event.stopPropagation(); setStatus(unit, unit.status === 'review' ? 'pending' : 'review'); }}>
+                        <Icon name="flag" size={13} />
+                        <span>{t('review')}</span>
+                      </button>
+                      <button type="button" class="completed-btn" class:active={unit.status === 'completed'} aria-pressed={unit.status === 'completed'} onclick={(event) => { event.stopPropagation(); setStatus(unit, unit.status === 'completed' ? 'pending' : 'completed'); }}>
+                        <Icon name="check" size={13} />
+                        <span>{t('completed')}</span>
+                      </button>
+                    </div>
+                    {#if divergentCount > 0}
+                      <div class="duplicate-divergence">
+                        <span
+                          class="duplicate-divergence-indicator"
+                          title={t('divergentDuplicates', { count: divergentCount })}
+                          aria-label={t('divergentDuplicates', { count: divergentCount })}
+                        >
+                          <Icon name="difference" size={14} />
+                        </span>
+                        <button
+                          type="button"
+                          class="duplicate-sync-button"
+                          onclick={(event) => { event.stopPropagation(); syncDuplicatesFrom(unit); }}
+                          title={t('updateDuplicatesTitle', { count: divergentCount })}
+                        >
+                          <Icon name="sync" size={13} />
+                          <span>{t('updateDuplicates', { count: divergentCount })}</span>
+                        </button>
+                      </div>
+                    {/if}
                   </div>
                 </div>
               </div>
             </article>
           {/if}
         {/each}
-        <div class="add-row"><button onclick={() => addLine(selectedGroupId ?? undefined)}>＋ {t('addVerse')}</button></div>
+        <div class="add-row">
+          <button type="button" class="button secondary-sm" onclick={() => addLine(selectedGroupId ?? undefined)}>
+            <Icon name="add" size={14} />
+            <span>{t('addVerse')}</span>
+          </button>
+        </div>
       </div>
     {/if}
   </section>
 
   {#if detailsOpen}
     <aside class="details-panel">
-      <div class="panel-title"><strong>{t('details')}</strong><button class="icon-button" onclick={() => detailsOpen = false} aria-label={t('closeDetails')}>×</button></div>
+      <div class="panel-title">
+        <strong>{t('details')}</strong>
+        <button type="button" class="icon-button" onclick={() => detailsOpen = false} aria-label={t('closeDetails')} title={t('closeDetails')}>
+          <Icon name="close" size={16} />
+        </button>
+      </div>
       {#if selectedUnit && selectedGroup}
         <section>
           <h2>{t('original')}</h2>
           <blockquote>{sourcesFor(selectedGroup).map((source) => source.text).join(' / ')}</blockquote>
         </section>
         <section>
-          <div class="section-title"><h2>{t('variants')}</h2><button onclick={() => addVariant(selectedUnit)}>＋ {t('newFeminine')}</button></div>
+          <div class="section-title">
+            <h2>{t('variants')}</h2>
+            <button type="button" class="button quiet" onclick={() => addVariant(selectedUnit)}>
+              <Icon name="add" size={14} />
+              <span>{t('newFeminine')}</span>
+            </button>
+          </div>
           {#if selectedUnit.variants.length === 0}
             <p class="muted">{t('noVariants')}</p>
           {/if}
           <div class="variant-list">
             {#each selectedUnit.variants as variant, variantIndex (variant.id)}
               <div class="variant" class:selected={variant.id === selectedUnit.selectedVariantId}>
-                <button class="variant-select" onclick={() => selectVariant(selectedUnit, variant.id)}>{String.fromCharCode(65 + variantIndex)}</button>
+                <button type="button" class="variant-select" onclick={() => selectVariant(selectedUnit, variant.id)}>{String.fromCharCode(65 + variantIndex)}</button>
                 <textarea rows="3" bind:value={variant.text} onfocus={() => beginEdit(`variant-${variant.id}`, t('variantEdit'))} onbeforeinput={() => beginEdit(`variant-${variant.id}`, t('variantEdit'))} onblur={endEdit} oninput={() => { variant.updatedAt = new Date().toISOString(); if (variant.id === selectedUnit.selectedVariantId) ensureTranslationLineIds(selectedUnit); touch(); }} aria-label={t('variantNumber', { number: variantIndex + 1 })}></textarea>
-                <button class="variant-delete" onclick={() => deleteVariant(selectedUnit, variant.id)} aria-label={t('deleteVariant')}>×</button>
+                <button type="button" class="variant-delete" onclick={() => deleteVariant(selectedUnit, variant.id)} aria-label={t('deleteVariant')}>
+                  <Icon name="close" size={14} />
+                </button>
               </div>
             {/each}
           </div>
         </section>
         <section>
           <h2>{t('state')}</h2>
-          <div class="status-options">
-            {#each ['pending', 'review', 'completed'] as status}
-              <button class:active={selectedUnit.status === status} onclick={() => { if (selectedUnit.status !== status) setStatus(selectedUnit, status as ProgressStatus); }}>{statusLabel(status as ProgressStatus)}</button>
-            {/each}
-          </div>
+          <SegmentedControl
+            ariaLabel={t('state')}
+            value={selectedUnit.status}
+            options={[
+              { value: 'pending', label: statusLabel('pending') },
+              { value: 'review', label: statusLabel('review') },
+              { value: 'completed', label: statusLabel('completed') },
+            ]}
+            onchange={(status) => { if (selectedUnit.status !== status) setStatus(selectedUnit, status as ProgressStatus); }}
+          />
         </section>
         <section>
           <h2>{t('notes')}</h2>
-          <textarea class="notes" rows="6" bind:value={selectedUnit.notes} onfocus={() => beginEdit(`notes-${selectedUnit.id}`, t('notesEdit'))} onbeforeinput={() => beginEdit(`notes-${selectedUnit.id}`, t('notesEdit'))} onblur={endEdit} oninput={touch} placeholder={t('notesPlaceholder')}></textarea>
+          <textarea class="notes" rows="6" bind:value={selectedUnit.notes} aria-label={t('notes')} onfocus={() => beginEdit(`notes-${selectedUnit.id}`, t('notesEdit'))} onbeforeinput={() => beginEdit(`notes-${selectedUnit.id}`, t('notesEdit'))} onblur={endEdit} oninput={touch} placeholder={t('notesPlaceholder')}></textarea>
         </section>
       {:else}
         <div class="details-empty">{t('selectVerse')}</div>
@@ -1853,20 +2134,43 @@
 
   <footer class="timeline-panel">
     <div class="transport-bar">
-      <div class="audio-identity"><span>♫</span><strong>{project.audio?.originalName ?? t('noAudio')}</strong></div>
-      <button class="transport-play" onclick={togglePlayback} disabled={!audioReady} aria-label={playbackRequested ? t('pause') : t('play')}>{playbackRequested ? '❚❚' : '▶'}</button>
-      <span class="transport-time">{formatClock(currentTime, true)} <i>/</i> {formatClock(audioDuration, true)}</span>
-      <label class="volume-control" title={t('volume')}><span>{t('volume')}</span><input type="range" min="0" max="1" step="0.01" value={audioVolume} oninput={(event) => updateAudioVolume(Number(event.currentTarget.value))} aria-label={t('volume')} /><output>{Math.round(audioVolume * 100)}%</output></label>
-      <span class="frame-hint" title={t('frameHint')}>← 1 {t('frame')} · {TIMELINE_FPS} fps · 1 {t('frame')} →</span>
-      <label class="zoom-control">{t('zoom')} <input type="range" min="1" max="32" step="0.5" bind:value={timelineZoom} /></label>
-      <button class="button quiet" onclick={openExportModal} disabled={!activeTrack?.cues.length}>{t('exportAction')}</button>
-      <button class="button quiet" onclick={() => addAudio()}>{t('addAudio')}</button>
+      <div class="audio-identity">
+        <Icon name="music_note" size={16} class="audio-identity-icon" />
+        <strong title={project.audio?.originalName ?? t('noAudio')}>{project.audio?.originalName ?? t('noAudio')}</strong>
+      </div>
+      <button type="button" class="transport-play" onclick={togglePlayback} disabled={!audioReady} aria-label={playbackRequested ? t('pause') : t('play')} title={playbackRequested ? t('pause') : t('play')}>
+        <Icon name={playbackRequested ? 'pause' : 'play_arrow'} size={18} />
+      </button>
+      <div class="transport-time tabular-nums">
+        <span class="transport-time-current">{formatClock(currentTime, true)}</span>
+        <span class="transport-time-sep" aria-hidden="true">/</span>
+        <span class="transport-time-total">{formatClock(audioDuration, true)}</span>
+      </div>
+      <label class="volume-control" title={t('volume')}>
+        <Icon name={audioVolume === 0 ? 'volume_off' : 'volume_up'} size={15} />
+        <input type="range" min="0" max="1" step="0.01" value={audioVolume} oninput={(event) => updateAudioVolume(Number(event.currentTarget.value))} aria-label={t('volume')} />
+        <output class="tabular-nums">{Math.round(audioVolume * 100)}%</output>
+      </label>
+      <span class="frame-step-badge" title={t('frameHint')}>
+        <Icon name="keyboard_arrow_left" size={13} />
+        <span>1 {t('frame')} / {TIMELINE_FPS} fps / 1 {t('frame')}</span>
+        <Icon name="keyboard_arrow_right" size={13} />
+      </span>
+      <label class="zoom-control">
+        <Icon name="zoom_in" size={15} />
+        <span>{t('zoom')}</span>
+        <input type="range" min="1" max="32" step="0.5" bind:value={timelineZoom} aria-label={t('zoom')} />
+      </label>
+      <button type="button" class="button secondary-sm" onclick={() => addAudio()}>
+        <Icon name="audio_file" size={14} />
+        <span>{t('addAudio')}</span>
+      </button>
     </div>
-    {#if audioError}<div class="audio-error" title={audioError}>{audioError}</div>{/if}
+    {#if audioError}<div class="audio-error" role="alert" title={audioError}>{audioError}</div>{/if}
     <div class="timeline-scroll" onwheel={handleTimelineWheel} title={t('timelineWheelHint')}>
       <div class="timeline-content" bind:this={timelineContent} class:scrubbing={scrubbingPlayhead} style={`width:${timelineZoom * 100}%`} onpointerdown={startTimelineScrub} role="slider" aria-label={t('audioTimeline')} aria-valuemin="0" aria-valuemax={audioDuration} aria-valuenow={currentTime} tabindex="0">
         <div class="timeline-ruler">
-          {#each timelineTicks as tick}<span style={`left:${audioDuration ? (tick / audioDuration) * 100 : 0}%`}><i></i>{formatClock(tick)}</span>{/each}
+          {#each timelineTicks as tick}<span class="tabular-nums" style={`left:${audioDuration ? (tick / audioDuration) * 100 : 0}%`}>{formatClock(tick)}</span>{/each}
         </div>
         <div class="waveform" class:loading={waveformLoading}>
           {#if waveformPeaks.length}
@@ -1876,92 +2180,188 @@
         <div class="cue-lane">
           {#each activeTrack?.cues ?? [] as cue (cue.id)}
             {@const cueGroup = groupForCue(cue)}
-            <div class="timeline-cue" class:selected={cueGroup?.id === selectedGroupId} style={`left:${audioDuration ? (cue.startUs / 1_000_000 / audioDuration) * 100 : 0}%;width:${audioDuration ? ((cue.endUs - cue.startUs) / 1_000_000 / audioDuration) * 100 : 0}%`} onpointerdown={(event) => startCueMove(event, cue)} onclick={(event) => { event.stopPropagation(); if (cueGroup) selectedGroupId = cueGroup.id; }} onkeydown={(event) => { if ((event.key === 'Enter' || event.key === ' ') && cueGroup) selectedGroupId = cueGroup.id; }} title={`${cuePreview(cueGroup, cue)} · ${formatClock(cue.startUs / 1_000_000, true)} — ${formatClock(cue.endUs / 1_000_000, true)}`} role="button" tabindex="0">
-              <button class="cue-handle start" onpointerdown={(event) => startCueDrag(event, cue, 'start')} aria-label={t('adjustCueStart')}></button>
+            <div class="timeline-cue" class:selected={cueGroup?.id === selectedGroupId} style={`left:${audioDuration ? (cue.startUs / 1_000_000 / audioDuration) * 100 : 0}%;width:${audioDuration ? ((cue.endUs - cue.startUs) / 1_000_000 / audioDuration) * 100 : 0}%`} onpointerdown={(event) => startCueMove(event, cue)} onclick={(event) => { event.stopPropagation(); if (cueGroup) selectedGroupId = cueGroup.id; }} onkeydown={(event) => { if ((event.key === 'Enter' || event.key === ' ') && cueGroup) selectedGroupId = cueGroup.id; }} title={`${cuePreview(cueGroup, cue)} (${formatClock(cue.startUs / 1_000_000, true)} - ${formatClock(cue.endUs / 1_000_000, true)})`} role="button" tabindex="0">
+              <button type="button" class="cue-handle start" onpointerdown={(event) => startCueDrag(event, cue, 'start')} aria-label={t('adjustCueStart')}></button>
               <b>{cuePreview(cueGroup, cue)}</b>
-              <button class="cue-handle end" onpointerdown={(event) => startCueDrag(event, cue, 'end')} aria-label={t('adjustCueEnd')}></button>
+              <button type="button" class="cue-handle end" onpointerdown={(event) => startCueDrag(event, cue, 'end')} aria-label={t('adjustCueEnd')}></button>
             </div>
           {/each}
         </div>
         {#if snapGuideUs !== null}<div class="snap-guide" style={`left:${audioDuration ? (snapGuideUs / 1_000_000 / audioDuration) * 100 : 0}%`}><span>{t('snap')}</span></div>{/if}
-        <div class="playhead" bind:this={playheadElement}><i></i></div>
+        <div class="playhead" bind:this={playheadElement}>
+          <svg viewBox="0 0 14 14" class="playhead-head" aria-hidden="true">
+            <path d="M1 1h12v7l-6 5-6-5V1z" fill="currentColor" stroke="rgba(0,0,0,0.55)" stroke-width="1" />
+          </svg>
+        </div>
       </div>
     </div>
   </footer>
 </main>
 
 {#if contextMenu}
-  <div class="vault-context-menu" style={`left:${contextMenu.x}px;top:${contextMenu.y}px`} role="menu">
+  <Menu
+    ariaLabel={t('vaultFiles')}
+    class="vault-context-menu"
+    style={`left:${contextMenu.x}px;top:${contextMenu.y}px`}
+    onclose={() => contextMenu = null}
+  >
     {#if !contextMenu.entry}
-      <button onclick={() => { contextMenu = null; beginCreate('project', null); }}>{t('newProject')}</button>
-      <button onclick={() => { contextMenu = null; beginCreate('folder', null); }}>{t('newFolder')}</button>
+      <button type="button" role="menuitem" onclick={() => { contextMenu = null; beginCreate('project', null); }}>
+        <Icon name="note_add" size={15} />
+        <span>{t('newProject')}</span>
+      </button>
+      <button type="button" role="menuitem" onclick={() => { contextMenu = null; beginCreate('folder', null); }}>
+        <Icon name="create_new_folder" size={15} />
+        <span>{t('newFolder')}</span>
+      </button>
     {:else if contextMenu.entry.kind === 'folder'}
-      <button onclick={() => { const path = contextMenu?.entry?.path ?? null; contextMenu = null; beginCreate('project', path); }}>{t('newProjectHere')}</button>
-      <button onclick={() => { const path = contextMenu?.entry?.path ?? null; contextMenu = null; beginCreate('folder', path); }}>{t('newFolderHere')}</button>
-      <i></i>
-      <button onclick={() => { const entry = contextMenu?.entry; if (entry) beginRename(entry); }}>{t('rename')}</button>
-      <i></i>
-      <button class="danger" onclick={() => { const entry = contextMenu?.entry; if (entry) void deleteVaultItem(entry); }}><span>×</span>{t('deleteFolder')}</button>
+      <button type="button" role="menuitem" onclick={() => { const path = contextMenu?.entry?.path ?? null; contextMenu = null; beginCreate('project', path); }}>
+        <Icon name="note_add" size={15} />
+        <span>{t('newProjectHere')}</span>
+      </button>
+      <button type="button" role="menuitem" onclick={() => { const path = contextMenu?.entry?.path ?? null; contextMenu = null; beginCreate('folder', path); }}>
+        <Icon name="create_new_folder" size={15} />
+        <span>{t('newFolderHere')}</span>
+      </button>
+      <div class="menu-separator" role="separator"></div>
+      <button type="button" role="menuitem" onclick={() => { const entry = contextMenu?.entry; if (entry) beginRename(entry); }}>
+        <Icon name="edit" size={15} />
+        <span>{t('rename')}</span>
+      </button>
+      <div class="menu-separator" role="separator"></div>
+      <button type="button" role="menuitem" class="danger" onclick={() => { const entry = contextMenu?.entry; if (entry) void deleteVaultItem(entry); }}>
+        <Icon name="delete" size={15} />
+        <span>{t('deleteFolder')}</span>
+      </button>
     {:else}
-      <button onclick={() => { const entry = contextMenu?.entry; if (entry) beginRename(entry); }}>{t('rename')}</button>
-      <i></i>
-      <button class="danger" onclick={() => { const entry = contextMenu?.entry; if (entry) void deleteVaultItem(entry); }}><span>×</span>{t('deleteProject')}</button>
+      <button type="button" role="menuitem" onclick={() => { const entry = contextMenu?.entry; if (entry) beginRename(entry); }}>
+        <Icon name="edit" size={15} />
+        <span>{t('rename')}</span>
+      </button>
+      <div class="menu-separator" role="separator"></div>
+      <button type="button" role="menuitem" class="danger" onclick={() => { const entry = contextMenu?.entry; if (entry) void deleteVaultItem(entry); }}>
+        <Icon name="delete" size={15} />
+        <span>{t('deleteProject')}</span>
+      </button>
     {/if}
+  </Menu>
+{/if}
+
+{#if audioDropActive}
+  <div class="audio-drop-overlay">
+    <div>
+      <Icon name="audio_file" size={28} class="brand-icon" />
+      <strong>{t('dropAudio')}</strong>
+      <span>{t('audioWillBeCopied')}</span>
+    </div>
   </div>
 {/if}
 
-{#if audioDropActive}<div class="audio-drop-overlay"><div><strong>{t('dropAudio')}</strong><span>{t('audioWillBeCopied')}</span></div></div>{/if}
-
 {#if showImport}
-  <div class="modal-backdrop" role="presentation" onclick={(event) => { if (event.target === event.currentTarget) showImport = false; }}>
-    <div class="import-modal" role="dialog" aria-modal="true" aria-labelledby="import-title" tabindex="-1">
-      <header><div><span>{t('importOriginal')}</span><h1 id="import-title">{t('pasteCompleteLyrics')}</h1></div><button class="icon-button" onclick={() => showImport = false} aria-label={t('close')}>×</button></header>
-      <div class="modal-content">
-        <p>{t('importInstructions')} <code>{t('importSectionExample')}</code> {t('importInstructionsEnd')}</p>
-        <label class="project-name-field"><span>{t('projectName')}</span><input bind:value={importTitle} placeholder={t('songName')} /></label>
-        <textarea bind:value={importText} placeholder={t('importPlaceholder')}></textarea>
-        <div class="import-summary"><span>{t('verseCount', { count: importPreview.lineCount })}</span><span>{t('sectionCount', { count: importPreview.sectionCount })}</span></div>
-        {#if importError}<div class="error-banner">{importError}</div>{/if}
+  <ModalShell
+    title={t('pasteCompleteLyrics')}
+    titleId="import-title"
+    icon="content_paste"
+    closeLabel={t('close')}
+    onclose={() => showImport = false}
+  >
+    <div class="modal-content">
+      <p>{t('importInstructions')} <code>{t('importSectionExample')}</code> {t('importInstructionsEnd')}</p>
+      <label class="project-name-field">
+        <span>{t('projectName')}</span>
+        <input bind:value={importTitle} placeholder={t('songName')} />
+      </label>
+      <textarea bind:value={importText} aria-label={t('pasteCompleteLyrics')} placeholder={t('importPlaceholder')}></textarea>
+      <div class="import-summary">
+        <span>{t('verseCount', { count: importPreview.lineCount })}</span>
+        <span>{t('sectionCount', { count: importPreview.sectionCount })}</span>
       </div>
-      <footer><button class="button quiet" onclick={() => showImport = false}>{t('cancel')}</button><button class="button primary" onclick={confirmImport} disabled={!importPreview.lineCount || !importTitle.trim()}>{t('createAndOrganize')}</button></footer>
+      {#if importError}<div class="error-banner" role="alert">{importError}</div>{/if}
     </div>
-  </div>
+    {#snippet footer()}
+      <button type="button" class="button quiet" onclick={() => showImport = false}>{t('cancel')}</button>
+      <button type="button" class="button primary" onclick={confirmImport} disabled={!importPreview.lineCount || !importTitle.trim()}>{t('createAndOrganize')}</button>
+    {/snippet}
+  </ModalShell>
 {/if}
 
 {#if showExport}
-  <div class="modal-backdrop" role="presentation" onclick={(event) => { if (event.target === event.currentTarget && !exporting) showExport = false; }}>
-    <div class="export-modal" role="dialog" aria-modal="true" aria-labelledby="export-title" tabindex="-1">
-      <header><div><span>{t('exportLabel')}</span><h1 id="export-title">{t('exportTitle')}</h1></div><button class="icon-button" onclick={() => showExport = false} disabled={exporting} aria-label={t('close')}>×</button></header>
-      <div class="export-content">
-        <p>{t('exportDescription')}</p>
-        <div class="export-options">
-          <label><span>{t('exportFormat')}</span><select value={exportFormat} onchange={(event) => changeExportFormat(event.currentTarget.value as SubtitleFormat)}><option value="srt">SubRip (.srt)</option><option value="vtt">WebVTT (.vtt)</option><option value="lrc">LRC (.lrc)</option></select></label>
-          <label class="export-path"><span>{t('exportDestination')}</span><div><input value={exportPath} readonly placeholder={t('noPathSelected')} title={exportPath} /><button class="button quiet" onclick={selectExportPath}>{t('choosePath')}</button></div></label>
-        </div>
-        {#if exportSummary.result?.omittedCueCount}
-          <div class="export-warning" role="alert"><strong>{t('incompleteTranslationTitle')}</strong><span>{t('incompleteTranslationWarning', { count: exportSummary.result.omittedCueCount })}</span></div>
-        {/if}
-        {#if exportSummary.result}
-          <div class="export-count">{t('exportCount', { exported: exportSummary.result.exportedCueCount, total: exportSummary.result.totalCueCount })}</div>
-        {/if}
-        <section class="export-preview"><h2>{t('exportPreview')}</h2><pre>{exportPreview || t('noTranslatedCues')}</pre></section>
-        {#if exportSummary.error || exportFailure}<div class="error-banner">{exportFailure || exportSummary.error}</div>{/if}
+  <ModalShell
+    title={t('exportTitle')}
+    titleId="export-title"
+    icon="download"
+    closeLabel={t('close')}
+    closeDisabled={exporting}
+    modalClass="modal-export"
+    onclose={() => showExport = false}
+  >
+    <div class="export-content">
+      <p>{t('exportDescription')}</p>
+      <div class="export-options">
+        <label>
+          <span>{t('exportFormat')}</span>
+          <select class="nle-select" value={exportFormat} onchange={(event) => changeExportFormat(event.currentTarget.value as SubtitleFormat)}>
+            <option value="srt">SubRip (.srt)</option>
+            <option value="vtt">WebVTT (.vtt)</option>
+            <option value="lrc">LRC (.lrc)</option>
+          </select>
+        </label>
+        <label class="export-path">
+          <span>{t('exportDestination')}</span>
+          <div>
+            <input value={exportPath} readonly placeholder={t('noPathSelected')} title={exportPath} />
+            <button type="button" class="button secondary-sm" onclick={selectExportPath}>{t('choosePath')}</button>
+          </div>
+        </label>
       </div>
-      <footer><button class="button quiet" onclick={() => showExport = false} disabled={exporting}>{t('cancel')}</button><button class="button primary" onclick={confirmExport} disabled={exporting || !exportPath || !exportSummary.result?.exportedCueCount}>{exporting ? t('exporting') : t('exportAction')}</button></footer>
+      {#if exportSummary.result?.omittedCueCount}
+        <div class="export-warning" role="alert">
+          <strong>{t('incompleteTranslationTitle')}</strong>
+          <span>{t('incompleteTranslationWarning', { count: exportSummary.result.omittedCueCount })}</span>
+        </div>
+      {/if}
+      {#if exportSummary.result}
+        <div class="export-count">{t('exportCount', { exported: exportSummary.result.exportedCueCount, total: exportSummary.result.totalCueCount })}</div>
+      {/if}
+      <section class="export-preview">
+        <h2>{t('exportPreview')}</h2>
+        <pre>{exportPreview || t('noTranslatedCues')}</pre>
+      </section>
+      {#if exportSummary.error || exportFailure}<div class="error-banner" role="alert">{exportFailure || exportSummary.error}</div>{/if}
     </div>
-  </div>
+    {#snippet footer()}
+      <button type="button" class="button quiet" onclick={() => showExport = false} disabled={exporting}>{t('cancel')}</button>
+      <button type="button" class="button primary" onclick={confirmExport} disabled={exporting || !exportPath || !exportSummary.result?.exportedCueCount}>{exporting ? t('exporting') : t('exportAction')}</button>
+    {/snippet}
+  </ModalShell>
 {/if}
 
 {#if !vaultReady}
-  <div class="modal-backdrop vault-setup-backdrop">
-    <div class="vault-setup" role="dialog" aria-modal="true" aria-labelledby="vault-setup-title">
-      <div class="empty-icon">▰</div>
-      <span>{t('firstAccess')}</span>
-      <h1 id="vault-setup-title">{t('chooseVaultTitle')}</h1>
+  <ModalShell
+    title={t('chooseVaultTitle')}
+    titleId="vault-setup-title"
+    icon="folder_open"
+    showClose={false}
+    closeOnBackdrop={false}
+    modalClass="modal-sm"
+    backdropClass="vault-setup-backdrop"
+  >
+    <div class="vault-setup-body">
+      <div class="empty-icon">
+        <Icon name="folder_open" size={24} />
+      </div>
       <p>{t('vaultSetupDescription')}</p>
-      <button class="button primary" onclick={selectVault}>{t('chooseFolder')}</button>
+      <button type="button" class="button primary" onclick={selectVault}>
+        <Icon name="folder_open" size={16} />
+        <span>{t('chooseFolder')}</span>
+      </button>
     </div>
-  </div>
+  </ModalShell>
 {/if}
 
-{#if toast}<div class="toast" role="status">{toast}</div>{/if}
+{#if toast}
+  <div class="toast" role="status">
+    <Icon name="info" size={16} class="toast-icon" />
+    <span>{toast}</span>
+  </div>
+{/if}
