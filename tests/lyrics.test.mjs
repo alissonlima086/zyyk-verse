@@ -5,11 +5,14 @@ import {
   cloneProject,
   createEmptyProject,
   createVariant,
+  findDivergentDuplicateUnits,
   parseLyricsLocally,
+  propagateTranslationToDuplicates,
   selectedVariant,
   syncExactDuplicateTranslations,
 } from '../src/lib/domain/lyrics.ts';
 import {
+  activeTranslationSublineIndex,
   cueNeighborLimits,
   cueContextAtTime,
   createSubtitleExport,
@@ -316,4 +319,119 @@ test('posiciona a criação inline no fim da pasta selecionada', () => {
 
   assert.deepEqual(vaultCreatePlacement(flat, album.path), { index: 2, depth: 1 });
   assert.deepEqual(vaultCreatePlacement(flat, null), { index: 3, depth: 0 });
+});
+
+test('preserva repetições já concluídas na sincronização automática e lista divergentes', () => {
+  const project = createEmptyProject('Completed duplicates');
+  const parsed = parseLyricsLocally('  Same line  \nDifferent line\nSame line\nSame line');
+  project.sourceSegments = parsed.sourceSegments;
+  project.translations = parsed.translations;
+  project.alignmentGroups = parsed.alignmentGroups;
+
+  const source = project.translations[0];
+  const pendingDuplicate = project.translations[2];
+  const completedDuplicate = project.translations[3];
+
+  const sourceVariant = createVariant('Versão inicial');
+  source.variants = [sourceVariant];
+  source.selectedVariantId = sourceVariant.id;
+  source.status = 'completed';
+
+  const completedVariant = createVariant('Versão já revisada');
+  completedDuplicate.variants = [completedVariant];
+  completedDuplicate.selectedVariantId = completedVariant.id;
+  completedDuplicate.status = 'completed';
+
+  const updatedAuto = syncExactDuplicateTranslations(project, source.id);
+  assert.deepEqual(updatedAuto.map((unit) => unit.id), [pendingDuplicate.id]);
+  assert.equal(selectedVariant(pendingDuplicate)?.text, 'Versão inicial');
+  assert.equal(pendingDuplicate.status, 'completed');
+  assert.equal(selectedVariant(completedDuplicate)?.text, 'Versão já revisada');
+
+  const divergent = findDivergentDuplicateUnits(project, source.id);
+  assert.deepEqual(divergent.map((unit) => unit.id), [completedDuplicate.id]);
+});
+
+test('propaga explicitamente tradução e consistência de lineIds para duplicados incluindo concluídos', () => {
+  const project = createEmptyProject('Explicit propagation');
+  const parsed = parseLyricsLocally('Chorus line\nChorus line\nChorus line');
+  project.sourceSegments = parsed.sourceSegments;
+  project.translations = parsed.translations;
+  project.alignmentGroups = parsed.alignmentGroups;
+
+  const [source, completedExpand, completedShrink] = project.translations;
+  const sourceVariant = createVariant('Primeira linha\nSegunda linha');
+  source.variants = [sourceVariant];
+  source.selectedVariantId = sourceVariant.id;
+  source.lineIds = ['src-1', 'src-2'];
+  source.status = 'completed';
+
+  const expandVariant = createVariant('Antiga única');
+  completedExpand.variants = [expandVariant];
+  completedExpand.selectedVariantId = expandVariant.id;
+  completedExpand.lineIds = ['exp-1'];
+  completedExpand.status = 'completed';
+
+  const shrinkVariant = createVariant('Um\nDois\nTrês');
+  completedShrink.variants = [shrinkVariant];
+  completedShrink.selectedVariantId = shrinkVariant.id;
+  completedShrink.lineIds = ['shr-1', 'shr-2', 'shr-3'];
+  completedShrink.status = 'completed';
+
+  project.syncTracks = [{
+    id: 'track-tr',
+    role: 'translation',
+    cues: [
+      { id: 'legacy-exp', targetIds: [completedExpand.id], startUs: 0, endUs: 1_000_000, textMode: 'selected-variant' },
+      { id: 'cue-shr-3', targetIds: ['shr-3'], startUs: 2_000_000, endUs: 3_000_000, textMode: 'selected-variant' },
+    ],
+  }];
+
+  const updatedCount = propagateTranslationToDuplicates(project, source.id);
+  assert.equal(updatedCount, 2);
+  assert.equal(selectedVariant(completedExpand)?.text, 'Primeira linha\nSegunda linha');
+  assert.equal(completedExpand.lineIds.length, 2);
+  assert.deepEqual(project.syncTracks[0].cues.find((cue) => cue.id === 'legacy-exp')?.targetIds, ['exp-1']);
+
+  assert.equal(selectedVariant(completedShrink)?.text, 'Primeira linha\nSegunda linha');
+  assert.deepEqual(completedShrink.lineIds, ['shr-1', 'shr-2']);
+  assert.equal(project.syncTracks[0].cues.some((cue) => cue.id === 'cue-shr-3'), false);
+
+  assert.equal(findDivergentDuplicateUnits(project, source.id).length, 0);
+  assert.equal(propagateTranslationToDuplicates(project, source.id), 0);
+});
+
+test('calcula a sublinha ativa por cue dedicado e por interpolação proporcional em bloco', () => {
+  const project = createEmptyProject('Subline highlight');
+  const parsed = parseLyricsLocally('First verse\nOther verse');
+  project.sourceSegments = parsed.sourceSegments;
+  project.translations = parsed.translations;
+  project.alignmentGroups = parsed.alignmentGroups;
+
+  const group = project.alignmentGroups[0];
+  const otherGroup = project.alignmentGroups[1];
+  const unit = project.translations[0];
+  const variant = createVariant('abcd\nefghij');
+  unit.variants = [variant];
+  unit.selectedVariantId = variant.id;
+  unit.lineIds = ['sub-1', 'sub-2'];
+
+  const subCue0 = { id: 'c0', targetIds: ['sub-1'], startUs: 0, endUs: 4_000_000, textMode: 'selected-variant' };
+  const subCue1 = { id: 'c1', targetIds: ['sub-2'], startUs: 4_000_000, endUs: 10_000_000, textMode: 'selected-variant' };
+  assert.equal(activeTranslationSublineIndex(group, unit, subCue0, 2.5, [subCue0, subCue1]), 0);
+  assert.equal(activeTranslationSublineIndex(group, unit, subCue1, 6.0, [subCue0, subCue1]), 1);
+  assert.equal(activeTranslationSublineIndex(otherGroup, project.translations[1], subCue1, 6.0), null);
+  assert.equal(activeTranslationSublineIndex(group, unit, null, 2.0), null);
+
+  // Bloco compartilhado (apenas a primeira sublinha ou a unidade possui cue): pesos 4 e 6 sobre [0, 10s]
+  const sharedFirstLineCue = { id: 'shared-1', targetIds: ['sub-1'], startUs: 0, endUs: 10_000_000, textMode: 'selected-variant' };
+  assert.equal(activeTranslationSublineIndex(group, unit, sharedFirstLineCue, 0, [sharedFirstLineCue]), 0);
+  assert.equal(activeTranslationSublineIndex(group, unit, sharedFirstLineCue, 3.999, [sharedFirstLineCue]), 0);
+  assert.equal(activeTranslationSublineIndex(group, unit, sharedFirstLineCue, 4.0, [sharedFirstLineCue]), 1);
+  assert.equal(activeTranslationSublineIndex(group, unit, sharedFirstLineCue, 10.0, [sharedFirstLineCue]), 1);
+
+  const sharedUnitCue = { id: 'shared-unit', targetIds: [unit.id], startUs: 10_000_000, endUs: 20_000_000, textMode: 'selected-variant' };
+  assert.equal(activeTranslationSublineIndex(group, unit, sharedUnitCue, 13.9), 0);
+  assert.equal(activeTranslationSublineIndex(group, unit, sharedUnitCue, 14.0), 1);
+  assert.equal(activeTranslationSublineIndex(group, unit, sharedUnitCue, 25.0), 1);
 });

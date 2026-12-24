@@ -1,4 +1,4 @@
-import type { SyncCue, SyncRole, VerseProject } from '../types/project.ts';
+import type { AlignmentGroup, SyncCue, SyncRole, TranslationUnit, VerseProject } from '../types/project.ts';
 import { selectedVariant, translationLines } from './lyrics.ts';
 
 export interface TimelineSnapResult {
@@ -62,6 +62,55 @@ export function cueContextAtTime(
     }
   }
   return { current: null, previous };
+}
+
+/**
+ * Resolves which visual translation subline is active at `currentTimeSeconds`
+ * for `activeCue`. Returns the exact index when `activeCue` targets a dedicated
+ * subline, proportionally interpolates across split lines when a single cue is
+ * shared by the whole block, or returns `null` if `activeCue` does not belong
+ * to `group`/`unit`.
+ */
+export function activeTranslationSublineIndex(
+  group: AlignmentGroup | null | undefined,
+  unit: TranslationUnit | null | undefined,
+  activeCue: SyncCue | null | undefined,
+  currentTimeSeconds: number,
+  groupCues?: readonly SyncCue[],
+): number | null {
+  if (!group || !unit || !activeCue || !group.translationUnitIds.includes(unit.id)) return null;
+
+  const lineIds = unit.lineIds ?? [];
+  const directLineIndex = lineIds.findIndex((id) => activeCue.targetIds.includes(id));
+  const targetsUnitOrSource = activeCue.targetIds.includes(unit.id)
+    || group.sourceSegmentIds.some((id) => activeCue.targetIds.includes(id));
+  if (directLineIndex < 0 && !targetsUnitOrSource) return null;
+
+  const lines = translationLines(unit);
+  if (lines.length <= 1) return 0;
+
+  if (directLineIndex > 0) return directLineIndex;
+  if (directLineIndex === 0) {
+    const otherSublineHasCue = groupCues?.some(
+      (cue) => cue.id !== activeCue.id && lineIds.slice(1).some((id) => cue.targetIds.includes(id)),
+    ) ?? false;
+    if (otherSublineHasCue || groupCues === undefined) return 0;
+  }
+
+  const durationUs = activeCue.endUs - activeCue.startUs;
+  if (durationUs <= 0) return 0;
+
+  const weights = lines.map((line) => Math.max(1, line.trim().length));
+  const totalWeight = weights.reduce((sum, weight) => sum + weight, 0);
+  const timeUs = currentTimeSeconds * 1_000_000;
+  const elapsedRatio = Math.max(0, Math.min(1, (timeUs - activeCue.startUs) / durationUs));
+  const targetWeight = elapsedRatio * totalWeight;
+  let accumulated = 0;
+  for (let index = 0; index < lines.length; index += 1) {
+    accumulated += weights[index];
+    if (targetWeight < accumulated) return index;
+  }
+  return lines.length - 1;
 }
 
 export function createTimelineTicks(duration: number, zoom: number): number[] {
