@@ -10,6 +10,63 @@ e o projeto adota [Versionamento Semântico](https://semver.org/lang/pt-BR/).
 
 ## [Unreleased] — Não lançado
 
+### English
+
+#### Added
+
+- Root Nix flake (`flake.nix`, `nix/release.json`) with native NixOS packaging
+  (`packages`, `apps`, `checks`, `devShells`, and `nixosModules.default`
+  exposing `programs.zyyk-verse.enable`) and automatic SRI hash updates in
+  `.github/workflows/release.yml`.
+- Divergent duplicate translation indicator and contextual action to propagate
+  an edited verse translation to all matching verses (including already
+  completed ones) in a single undoable step.
+- Per-subline timeline highlight for split verses, using each subline's own
+  sync cue when timed individually or proportional interpolation when sharing
+  a single block cue.
+- Reusable accessible UI primitives (`Icon`, `Menu`, `ModalShell`,
+  `SegmentedControl`) with offline `material-symbols` icons.
+
+#### Changed
+
+- Redesigned the interface to align with ZYYK Studio's Neutral Studio Charcoal
+  palette, ZYYK blue accent (`#4f6bff`), readable `11px+` tabular typography,
+  restored focus indicators, keyboard-accessible modals/menus, and moved the
+  Export action to the topbar.
+- Automatic duplicate translation propagation now preserves already completed
+  verses instead of overwriting them silently.
+- Migrated the Nix development shell from `.nix/flake.nix` to the root
+  `flake.nix` and updated `scripts/release.sh` accordingly.
+
+### Português
+
+#### Adicionado
+
+- Flake Nix na raiz (`flake.nix`, `nix/release.json`) com empacotamento nativo
+  para NixOS (`packages`, `apps`, `checks`, `devShells` e
+  `nixosModules.default` expondo `programs.zyyk-verse.enable`) e atualização
+  automática dos hashes SRI em `.github/workflows/release.yml`.
+- Indicador de trechos equivalentes divergentes e botão contextual para
+  propagar a tradução editada para todos os demais trechos iguais (inclusive os
+  já concluídos) em uma única ação desfazível.
+- Destaque temporal individual por sublinha em trechos quebrados, usando o cue
+  próprio da sublinha quando sincronizada individualmente ou interpolação
+  proporcional quando o bloco compartilha um único cue.
+- Primitivos de interface acessíveis e reutilizáveis (`Icon`, `Menu`,
+  `ModalShell`, `SegmentedControl`) com ícones `material-symbols` empacotados
+  offline.
+
+#### Alterado
+
+- Redesign da interface alinhado à paleta Neutral Studio Charcoal do ZYYK
+  Studio, acento azul ZYYK (`#4f6bff`), tipografia legível `11px+` tabular,
+  indicadores de foco restaurados, modais/menus acessíveis por teclado e botão
+  Exportar movido para a topbar.
+- A propagação automática de traduções em trechos duplicados agora preserva
+  trechos já concluídos sem sobrescrevê-los silenciosamente.
+- Migrado o ambiente de desenvolvimento Nix de `.nix/flake.nix` para o
+  `flake.nix` na raiz, com atualização correspondente em `scripts/release.sh`.
+
 ## [0.1.6] - 2026-10-30
 
 ### English

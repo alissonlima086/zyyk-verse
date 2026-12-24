@@ -136,3 +136,84 @@ jobs:
             --verify-tag \
             --notes-file "$release_notes" \
             --title "ZYYK Verse ${GITHUB_REF_NAME#v}"
+
+      - name: Atualizar manifesto Nix para a release publicada
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import base64
+          import hashlib
+          import json
+          import os
+          import re
+          from pathlib import Path
+          from urllib.error import HTTPError
+          from urllib.request import Request, urlopen
+
+          tag = os.environ["GITHUB_REF_NAME"]
+          if not re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", tag):
+              print(f"Skipping Nix package update for non-SemVer tag {tag}")
+              raise SystemExit(0)
+          version = tag[1:]
+
+          target_dirs = {
+              "x86_64-linux": Path("release-assets/zyyk-verse-linux-x86_64"),
+              "aarch64-linux": Path("release-assets/zyyk-verse-linux-aarch64"),
+          }
+          manifest = {"version": version, "hashes": {}}
+          for system, artifact_dir in target_dirs.items():
+              matches = sorted(p for p in artifact_dir.glob("*.AppImage") if p.is_file())
+              if len(matches) != 1:
+                  raise SystemExit(
+                      f"Expected exactly one AppImage in {artifact_dir}; found {len(matches)}"
+                  )
+              artifact_path = matches[0]
+              hasher = hashlib.sha256()
+              with artifact_path.open("rb") as handle:
+                  for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+                      hasher.update(chunk)
+              manifest["hashes"][system] = "sha256-" + base64.b64encode(hasher.digest()).decode()
+
+          url = os.environ["GITHUB_API_URL"] + f"/repos/{os.environ['GITHUB_REPOSITORY']}/contents/nix/release.json"
+          headers = {
+              "Accept": "application/vnd.github+json",
+              "Authorization": f"Bearer {os.environ['GITHUB_TOKEN']}",
+              "X-GitHub-Api-Version": "2022-11-28",
+          }
+          for attempt in range(3):
+              with urlopen(Request(url + "?ref=main", headers=headers), timeout=30) as response:
+                  file = json.load(response)
+              current = json.loads(base64.b64decode(file["content"]))
+              if current == manifest:
+                  print(f"Nix package already points to {tag}")
+                  break
+              if current.get("version") is not None:
+                  if current["version"] == version:
+                      raise SystemExit(f"Nix package already pins different hashes for {tag}")
+                  if tuple(map(int, current["version"].split("."))) > tuple(map(int, version.split("."))):
+                      print(f"Nix package already points to a newer release than {tag}")
+                      break
+
+              content = base64.b64encode((json.dumps(manifest, indent=2) + "\n").encode()).decode()
+              payload = {
+                  "branch": "main",
+                  "message": f"chore: update Nix package to {tag}",
+                  "sha": file["sha"],
+                  "content": content,
+              }
+              try:
+                  request = Request(
+                      url,
+                      json.dumps(payload).encode(),
+                      headers | {"Content-Type": "application/json"},
+                      method="PUT",
+                  )
+                  with urlopen(request, timeout=30) as response:
+                      print(f"Pinned {tag} in {json.load(response)['commit']['sha']}")
+                  break
+              except HTTPError as error:
+                  if error.code != 409 or attempt == 2:
+                      raise
+          PY

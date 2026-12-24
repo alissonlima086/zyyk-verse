@@ -171,7 +171,7 @@ if [[ "$RESUME" == false ]]; then
   npm run test
   npm run check
   if command -v nix >/dev/null 2>&1; then
-    nix develop path:.nix --command cargo test --manifest-path src-tauri/Cargo.toml --offline --locked
+    nix develop --command cargo test --manifest-path src-tauri/Cargo.toml --offline --locked
   else
     cargo test --manifest-path src-tauri/Cargo.toml --locked
   fi
