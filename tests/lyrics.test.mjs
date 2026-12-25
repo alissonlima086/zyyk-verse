@@ -378,11 +378,21 @@ test('propaga explicitamente tradução e consistência de lineIds para duplicad
   completedShrink.lineIds = ['shr-1', 'shr-2', 'shr-3'];
   completedShrink.status = 'completed';
 
+  const preservedAnimation = {
+    entrance: 'pop',
+    entranceDurationFrames: 15,
+    entranceEasing: 'cubic-out',
+    exit: 'fade',
+    exitDurationFrames: 10,
+    exitEasing: 'linear',
+  };
+
   project.syncTracks = [{
     id: 'track-tr',
     role: 'translation',
     cues: [
-      { id: 'legacy-exp', targetIds: [completedExpand.id], startUs: 0, endUs: 1_000_000, textMode: 'selected-variant' },
+      { id: 'legacy-exp', targetIds: [completedExpand.id], startUs: 0, endUs: 1_000_000, textMode: 'selected-variant', animation: { ...preservedAnimation } },
+      { id: 'cue-shr-1', targetIds: ['shr-1'], startUs: 1_000_000, endUs: 2_000_000, textMode: 'selected-variant', animation: { ...preservedAnimation } },
       { id: 'cue-shr-3', targetIds: ['shr-3'], startUs: 2_000_000, endUs: 3_000_000, textMode: 'selected-variant' },
     ],
   }];
@@ -391,11 +401,14 @@ test('propaga explicitamente tradução e consistência de lineIds para duplicad
   assert.equal(updatedCount, 2);
   assert.equal(selectedVariant(completedExpand)?.text, 'Primeira linha\nSegunda linha');
   assert.equal(completedExpand.lineIds.length, 2);
-  assert.deepEqual(project.syncTracks[0].cues.find((cue) => cue.id === 'legacy-exp')?.targetIds, ['exp-1']);
+  const migratedExpCue = project.syncTracks[0].cues.find((cue) => cue.id === 'legacy-exp');
+  assert.deepEqual(migratedExpCue?.targetIds, ['exp-1']);
+  assert.deepEqual(migratedExpCue?.animation, preservedAnimation);
 
   assert.equal(selectedVariant(completedShrink)?.text, 'Primeira linha\nSegunda linha');
   assert.deepEqual(completedShrink.lineIds, ['shr-1', 'shr-2']);
   assert.equal(project.syncTracks[0].cues.some((cue) => cue.id === 'cue-shr-3'), false);
+  assert.deepEqual(project.syncTracks[0].cues.find((cue) => cue.id === 'cue-shr-1')?.animation, preservedAnimation);
 
   assert.equal(findDivergentDuplicateUnits(project, source.id).length, 0);
   assert.equal(propagateTranslationToDuplicates(project, source.id), 0);

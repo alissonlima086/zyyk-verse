@@ -49,12 +49,58 @@ export interface AudioAsset {
 
 export type SyncRole = 'source' | 'translation';
 
+export type TextAnimationEntrance =
+  | 'none'
+  | 'fade'
+  | 'from-bottom'
+  | 'from-top'
+  | 'from-left'
+  | 'from-right'
+  | 'scale'
+  | 'pop'
+  | 'rotate-cw'
+  | 'rotate-ccw';
+
+export type TextAnimationExit =
+  | 'none'
+  | 'fade'
+  | 'to-bottom'
+  | 'to-top'
+  | 'to-left'
+  | 'to-right'
+  | 'scale'
+  | 'pop'
+  | 'rotate-cw'
+  | 'rotate-ccw';
+
+export type TextAnimationEasing = 'linear' | 'cubic-in' | 'cubic-out' | 'cubic-in-out';
+
+export interface TextAnimationConfig {
+  entrance: TextAnimationEntrance;
+  entranceDurationFrames: number;
+  entranceEasing: TextAnimationEasing;
+  exit: TextAnimationExit;
+  exitDurationFrames: number;
+  exitEasing: TextAnimationEasing;
+}
+
+export type StudioAspectPreset = '16:9' | '16:9-4k' | '9:16' | '21:9' | '1:1' | '4:5' | 'custom';
+
+export interface StudioExportDefaults {
+  aspectPreset: StudioAspectPreset;
+  width: number;
+  height: number;
+  fps: number;
+  defaultAnimation?: TextAnimationConfig;
+}
+
 export interface SyncCue {
   id: string;
   targetIds: string[];
   startUs: number;
   endUs: number;
   textMode: 'source' | 'selected-variant';
+  animation?: TextAnimationConfig;
 }
 
 export interface SyncTrack {
@@ -74,6 +120,7 @@ export interface VerseProject {
   alignmentGroups: AlignmentGroup[];
   audio: AudioAsset | null;
   syncTracks: SyncTrack[];
+  studioExportDefaults?: StudioExportDefaults;
 }
 
 export interface VaultEntry {

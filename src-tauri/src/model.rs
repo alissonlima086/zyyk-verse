@@ -113,6 +113,141 @@ pub enum SyncTextMode {
     SelectedVariant,
 }
 
+pub const VALID_ENTRANCE_ANIMATIONS: &[&str] = &[
+    "none",
+    "fade",
+    "from-bottom",
+    "from-top",
+    "from-left",
+    "from-right",
+    "scale",
+    "pop",
+    "rotate-cw",
+    "rotate-ccw",
+];
+
+pub const VALID_EXIT_ANIMATIONS: &[&str] = &[
+    "none",
+    "fade",
+    "to-bottom",
+    "to-top",
+    "to-left",
+    "to-right",
+    "scale",
+    "pop",
+    "rotate-cw",
+    "rotate-ccw",
+];
+
+pub const VALID_ANIMATION_EASINGS: &[&str] = &["linear", "cubic-in", "cubic-out", "cubic-in-out"];
+
+pub const VALID_STUDIO_ASPECT_PRESETS: &[&str] =
+    &["16:9", "16:9-4k", "9:16", "21:9", "1:1", "4:5", "custom"];
+
+pub const MIN_ANIMATION_DURATION_FRAMES: u32 = 1;
+pub const MAX_ANIMATION_DURATION_FRAMES: u32 = 120;
+
+pub fn validate_entrance_animation(value: &str) -> Result<(), String> {
+    if VALID_ENTRANCE_ANIMATIONS.contains(&value) {
+        Ok(())
+    } else {
+        Err(format!("Animação de entrada inválida: '{value}'."))
+    }
+}
+
+pub fn validate_exit_animation(value: &str) -> Result<(), String> {
+    if VALID_EXIT_ANIMATIONS.contains(&value) {
+        Ok(())
+    } else {
+        Err(format!("Animação de saída inválida: '{value}'."))
+    }
+}
+
+pub fn validate_animation_easing(value: &str) -> Result<(), String> {
+    if VALID_ANIMATION_EASINGS.contains(&value) {
+        Ok(())
+    } else {
+        Err(format!("Curva de animação inválida: '{value}'."))
+    }
+}
+
+pub fn validate_animation_duration_frames(frames: u32) -> Result<(), String> {
+    if (MIN_ANIMATION_DURATION_FRAMES..=MAX_ANIMATION_DURATION_FRAMES).contains(&frames) {
+        Ok(())
+    } else {
+        Err(format!(
+            "Duração da animação deve estar entre {MIN_ANIMATION_DURATION_FRAMES} e {MAX_ANIMATION_DURATION_FRAMES} frames (recebido: {frames})."
+        ))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TextAnimationConfig {
+    pub entrance: String,
+    pub entrance_duration_frames: u32,
+    pub entrance_easing: String,
+    pub exit: String,
+    pub exit_duration_frames: u32,
+    pub exit_easing: String,
+}
+
+impl TextAnimationConfig {
+    pub fn validate(&self) -> Result<(), String> {
+        validate_entrance_animation(&self.entrance)?;
+        validate_animation_duration_frames(self.entrance_duration_frames)?;
+        validate_animation_easing(&self.entrance_easing)?;
+        validate_exit_animation(&self.exit)?;
+        validate_animation_duration_frames(self.exit_duration_frames)?;
+        validate_animation_easing(&self.exit_easing)?;
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StudioExportDefaults {
+    pub aspect_preset: String,
+    pub width: u32,
+    pub height: u32,
+    pub fps: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_animation: Option<TextAnimationConfig>,
+}
+
+impl StudioExportDefaults {
+    pub fn validate(&self) -> Result<(), String> {
+        if !VALID_STUDIO_ASPECT_PRESETS.contains(&self.aspect_preset.as_str()) {
+            return Err(format!(
+                "Predefinição de proporção do Studio inválida: '{}'.",
+                self.aspect_preset
+            ));
+        }
+        if !(320..=7680).contains(&self.width) {
+            return Err(format!(
+                "Largura de exportação do Studio fora do intervalo permitido (320..=7680): {}.",
+                self.width
+            ));
+        }
+        if !(240..=4320).contains(&self.height) {
+            return Err(format!(
+                "Altura de exportação do Studio fora do intervalo permitido (240..=4320): {}.",
+                self.height
+            ));
+        }
+        if !(1..=240).contains(&self.fps) {
+            return Err(format!(
+                "FPS de exportação do Studio fora do intervalo permitido (1..=240): {}.",
+                self.fps
+            ));
+        }
+        if let Some(default_animation) = &self.default_animation {
+            default_animation.validate()?;
+        }
+        Ok(())
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SyncCue {
@@ -121,6 +256,8 @@ pub struct SyncCue {
     pub start_us: u64,
     pub end_us: u64,
     pub text_mode: SyncTextMode,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub animation: Option<TextAnimationConfig>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -146,6 +283,8 @@ pub struct VerseProject {
     pub audio: Option<AudioAsset>,
     #[serde(default)]
     pub sync_tracks: Vec<SyncTrack>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub studio_export_defaults: Option<StudioExportDefaults>,
 }
 
 impl VerseProject {
@@ -172,6 +311,7 @@ impl VerseProject {
             alignment_groups: Vec::new(),
             audio: None,
             sync_tracks: Vec::new(),
+            studio_export_defaults: None,
         }
     }
 
@@ -287,7 +427,13 @@ impl VerseProject {
                         return Err(format!("Cue aponta para alvo inexistente: {id}"));
                     }
                 }
+                if let Some(animation) = &cue.animation {
+                    animation.validate()?;
+                }
             }
+        }
+        if let Some(defaults) = &self.studio_export_defaults {
+            defaults.validate()?;
         }
         Ok(())
     }
@@ -307,4 +453,184 @@ fn unique_ids<'a>(
         }
     }
     Ok(ids)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn valid_animation() -> TextAnimationConfig {
+        TextAnimationConfig {
+            entrance: "from-bottom".to_owned(),
+            entrance_duration_frames: 12,
+            entrance_easing: "cubic-out".to_owned(),
+            exit: "to-top".to_owned(),
+            exit_duration_frames: 12,
+            exit_easing: "cubic-in".to_owned(),
+        }
+    }
+
+    fn project_with_one_cue(animation: Option<TextAnimationConfig>) -> VerseProject {
+        let mut project = VerseProject::new("Test Song");
+        let source_id = Uuid::new_v4().to_string();
+        let unit_id = Uuid::new_v4().to_string();
+        project.source_segments.push(SourceSegment {
+            id: source_id.clone(),
+            kind: SourceKind::Line,
+            text: "Hello".to_owned(),
+            label: None,
+        });
+        project.translations.push(TranslationUnit {
+            id: unit_id.clone(),
+            line_ids: vec![Uuid::new_v4().to_string()],
+            variants: Vec::new(),
+            selected_variant_id: None,
+            status: ProgressStatus::Pending,
+            notes: String::new(),
+        });
+        project.alignment_groups.push(AlignmentGroup {
+            id: Uuid::new_v4().to_string(),
+            source_segment_ids: vec![source_id.clone()],
+            translation_unit_ids: vec![unit_id],
+        });
+        project.sync_tracks.push(SyncTrack {
+            id: Uuid::new_v4().to_string(),
+            role: SyncRole::Source,
+            cues: vec![SyncCue {
+                id: Uuid::new_v4().to_string(),
+                target_ids: vec![source_id],
+                start_us: 0,
+                end_us: 1_000_000,
+                text_mode: SyncTextMode::Source,
+                animation,
+            }],
+        });
+        project
+    }
+
+    #[test]
+    fn preserves_backward_compatibility_with_project_v1_fixture() {
+        let project: VerseProject =
+            serde_json::from_str(include_str!("../../tests/fixtures/project-v1.json")).unwrap();
+        assert_eq!(project.version, 1);
+        assert!(project.studio_export_defaults.is_none());
+        project.validate().unwrap();
+    }
+
+    #[test]
+    fn validates_and_serializes_cue_animation_and_studio_export_defaults() {
+        let mut project = project_with_one_cue(Some(valid_animation()));
+        project.studio_export_defaults = Some(StudioExportDefaults {
+            aspect_preset: "16:9".to_owned(),
+            width: 1920,
+            height: 1080,
+            fps: 60,
+            default_animation: Some(valid_animation()),
+        });
+        project.validate().unwrap();
+
+        let json = serde_json::to_value(&project).unwrap();
+        assert_eq!(
+            json["syncTracks"][0]["cues"][0]["animation"]["entranceDurationFrames"],
+            12
+        );
+        assert_eq!(json["studioExportDefaults"]["aspectPreset"], "16:9");
+        assert_eq!(json["studioExportDefaults"]["fps"], 60);
+
+        let roundtrip: VerseProject = serde_json::from_value(json).unwrap();
+        assert_eq!(roundtrip, project);
+    }
+
+    #[test]
+    fn rejects_invalid_text_animation_config_values() {
+        let mut bad_entrance = valid_animation();
+        bad_entrance.entrance = "to-top".to_owned();
+        assert!(project_with_one_cue(Some(bad_entrance)).validate().is_err());
+
+        let mut bad_exit = valid_animation();
+        bad_exit.exit = "from-bottom".to_owned();
+        assert!(project_with_one_cue(Some(bad_exit)).validate().is_err());
+
+        let mut bad_easing = valid_animation();
+        bad_easing.entrance_easing = "bounce".to_owned();
+        assert!(project_with_one_cue(Some(bad_easing)).validate().is_err());
+
+        let mut zero_frames = valid_animation();
+        zero_frames.entrance_duration_frames = 0;
+        assert!(project_with_one_cue(Some(zero_frames)).validate().is_err());
+
+        let mut too_many_frames = valid_animation();
+        too_many_frames.exit_duration_frames = 121;
+        assert!(project_with_one_cue(Some(too_many_frames)).validate().is_err());
+    }
+
+    #[test]
+    fn rejects_invalid_studio_export_defaults() {
+        let mut project = project_with_one_cue(None);
+
+        project.studio_export_defaults = Some(StudioExportDefaults {
+            aspect_preset: "32:9".to_owned(),
+            width: 1920,
+            height: 1080,
+            fps: 60,
+            default_animation: None,
+        });
+        assert!(project.validate().is_err());
+
+        project.studio_export_defaults = Some(StudioExportDefaults {
+            aspect_preset: "custom".to_owned(),
+            width: 319,
+            height: 1080,
+            fps: 60,
+            default_animation: None,
+        });
+        assert!(project.validate().is_err());
+
+        project.studio_export_defaults = Some(StudioExportDefaults {
+            aspect_preset: "custom".to_owned(),
+            width: 7681,
+            height: 1080,
+            fps: 60,
+            default_animation: None,
+        });
+        assert!(project.validate().is_err());
+
+        project.studio_export_defaults = Some(StudioExportDefaults {
+            aspect_preset: "custom".to_owned(),
+            width: 1920,
+            height: 239,
+            fps: 60,
+            default_animation: None,
+        });
+        assert!(project.validate().is_err());
+
+        project.studio_export_defaults = Some(StudioExportDefaults {
+            aspect_preset: "custom".to_owned(),
+            width: 1920,
+            height: 4321,
+            fps: 60,
+            default_animation: None,
+        });
+        assert!(project.validate().is_err());
+
+        project.studio_export_defaults = Some(StudioExportDefaults {
+            aspect_preset: "custom".to_owned(),
+            width: 1920,
+            height: 1080,
+            fps: 241,
+            default_animation: None,
+        });
+        assert!(project.validate().is_err());
+
+        let mut bad_anim = valid_animation();
+        bad_anim.exit_easing = "elastic".to_owned();
+        project.studio_export_defaults = Some(StudioExportDefaults {
+            aspect_preset: "16:9".to_owned(),
+            width: 1920,
+            height: 1080,
+            fps: 60,
+            default_animation: Some(bad_anim),
+        });
+        assert!(project.validate().is_err());
+    }
 }

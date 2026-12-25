@@ -129,17 +129,31 @@ export async function saveWaveformCache(projectPath: string, relativePath: strin
   await invoke('save_waveform_cache', { projectPath, relativePath, peaks });
 }
 
+export type ExportFormatOption = 'srt' | 'vtt' | 'lrc' | 'studio';
+
 export async function chooseExportPath(
   suggestedName: string,
-  format: 'srt' | 'vtt' | 'lrc',
+  format: ExportFormatOption,
 ): Promise<string | null> {
-  if (!inTauri()) return suggestedName;
+  const defaultPath = format === 'studio'
+    ? (suggestedName.toLowerCase().endsWith('.lve.json')
+      ? suggestedName
+      : `${suggestedName.replace(/\.json$/i, '')}.lve.json`)
+    : suggestedName;
+  if (!inTauri()) return defaultPath;
   const { save } = await import('@tauri-apps/plugin-dialog');
+  const filterName = format === 'srt'
+    ? 'SubRip Subtitle'
+    : format === 'vtt'
+      ? 'WebVTT Subtitle'
+      : format === 'lrc'
+        ? 'LRC Lyrics'
+        : 'ZYYK Studio Project';
   return save({
-    defaultPath: suggestedName,
+    defaultPath,
     filters: [{
-      name: format === 'srt' ? 'SubRip Subtitle' : format === 'vtt' ? 'WebVTT Subtitle' : 'LRC Lyrics',
-      extensions: [format],
+      name: filterName,
+      extensions: [format === 'studio' ? 'json' : format],
     }],
   });
 }
