@@ -10,6 +10,62 @@ e o projeto adota [Versionamento Semântico](https://semver.org/lang/pt-BR/).
 
 ## [Unreleased] — Não lançado
 
+## [0.1.9] - 2026-12-25
+
+### English
+
+#### Added
+
+- Batch action "Apply plugins to current project" in `Settings > Plugins`,
+  applying enabled Lua plugins across all project cues with a single undo step
+  and toast feedback.
+
+#### Changed
+
+- Removed redundant per-subline Lua plugin trigger buttons and the Details panel
+  "Run plugins" button in favor of automatic dispatch and batch project apply.
+- Rebalanced the Original and Translation columns so Original stays narrower,
+  left-aligned, and full-width within its textarea.
+- Streamlined translation subline rows by disambiguating timing removal
+  (`timer_off`) and subline deletion (`delete`) on hover/focus, hiding empty
+  `Anim.` badges, copy buttons, fixed `+` controls, and inactive status buttons
+  at rest, with consistent `:focus-visible` outlines.
+- Streamlined the Details panel by removing the redundant Original section,
+  compactly sizing `Notes` to 3 rows, and placing `Clear animation` and
+  `Clear all` side by side.
+
+#### Fixed
+
+- Automatic Lua plugin dispatch now also triggers on `entranceDurationFrames`
+  and `exitDurationFrames` edits.
+
+### Português
+
+#### Adicionado
+
+- Ação em lote "Aplicar plugins ao projeto atual" em `Configurações > Plugins`,
+  aplicando os plugins Lua ativos em todos os cues do projeto com um único
+  passo de desfazer e feedback via toast.
+
+#### Alterado
+
+- Removidos os botões redundantes de disparo de plugins Lua por sublinha e o
+  botão "Executar plugins" no painel Detalhes, priorizando o disparo automático
+  e a aplicação em lote no projeto.
+- Reequilibradas as colunas Original e Tradução, deixando Original mais
+  estreita, alinhada à esquerda e com textarea em largura total.
+- Enxugadas as sublinhas de Tradução com desambiguação entre remoção de timing
+  (`timer_off`) e remoção de sublinha (`delete`) no hover/focus, ocultação em
+  repouso de `Anim.` vazio, botão de cópia, `+` fixo e botões de status
+  inativos, mantendo `:focus-visible` consistente.
+- Enxugado o painel Detalhes com remoção da seção Original redundante, campo
+  `Notas` em 3 linhas e botões `Limpar animação` e `Limpar tudo` lado a lado.
+
+#### Corrigido
+
+- O disparo automático de plugins Lua agora também ocorre em alterações de
+  `entranceDurationFrames` e `exitDurationFrames`.
+
 ## [0.1.8] - 2026-12-24
 
 ### English
@@ -449,7 +505,8 @@ e o projeto adota [Versionamento Semântico](https://semver.org/lang/pt-BR/).
 - Distribuição Linux em AppImage com fontes correspondentes e informações de
   conformidade.
 
-[Unreleased]: https://github.com/alissonlima086/zyyk-verse/compare/v0.1.8...HEAD
+[Unreleased]: https://github.com/alissonlima086/zyyk-verse/compare/v0.1.9...HEAD
+[0.1.9]: https://github.com/alissonlima086/zyyk-verse/compare/v0.1.8...v0.1.9
 [0.1.8]: https://github.com/alissonlima086/zyyk-verse/compare/v0.1.7...v0.1.8
 [0.1.7]: https://github.com/alissonlima086/zyyk-verse/compare/v0.1.6...v0.1.7
 [0.1.6]: https://github.com/alissonlima086/zyyk-verse/compare/v0.1.5...v0.1.6
