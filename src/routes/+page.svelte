@@ -22,6 +22,7 @@
     formatClock,
     snapTimelineMicroseconds,
     sortedCues,
+    type ExportTrackTarget,
     type SubtitleFormat,
   } from '#lib/domain/sync.ts';
   import Icon from '#lib/components/ui/Icon.svelte';
@@ -123,6 +124,7 @@
   let luaPlugins = $state<LuaPluginInfo[]>([]);
   let luaPluginsDir = $state('');
   let exportFormat = $state<ExportFormatOption>('srt');
+  let exportContent = $state<ExportTrackTarget>('translation');
   let studioExportTitle = $state('');
   let exportPath = $state('');
   let exportFailure = $state('');
@@ -262,7 +264,7 @@
     try {
       if (exportFormat === 'studio') {
         return {
-          result: createStudioProjectExport(project, syncRole, {
+          result: createStudioProjectExport(project, exportContent, {
             title: studioExportTitle.trim() || project.metadata.title || t('untitled'),
             width: studioExportDefaults.width,
             height: studioExportDefaults.height,
@@ -274,7 +276,7 @@
         };
       }
       return {
-        result: createSubtitleExport(project, syncRole, exportFormat, messages),
+        result: createSubtitleExport(project, exportContent, exportFormat, messages),
         error: '',
       };
     } catch (error) {
@@ -1911,6 +1913,7 @@
 
   function openExportModal() {
     exportFormat = 'srt';
+    exportContent = 'translation';
     studioExportTitle = project.metadata.title;
     exportPath = '';
     exportFailure = '';
@@ -1923,13 +1926,22 @@
     exportFailure = '';
   }
 
+  function changeExportContent(target: ExportTrackTarget) {
+    exportContent = target;
+    exportPath = '';
+    exportFailure = '';
+  }
+
   async function selectExportPath() {
     exportFailure = '';
     try {
       const extension = exportFormat === 'studio' ? 'lve.json' : exportFormat;
+      const suffix = exportContent === 'original-from-translation'
+        ? t('exportOriginalSuffix')
+        : t('exportTranslationSuffix');
       const defaultFileName = exportFormat === 'studio'
-        ? `${exportBaseName()}.${extension}`
-        : `${exportBaseName()}-${t('exportTranslationSuffix')}.${extension}`;
+        ? `${exportBaseName()}${exportContent === 'original-from-translation' ? `-${suffix}` : ''}.${extension}`
+        : `${exportBaseName()}-${suffix}.${extension}`;
       const selected = await chooseExportPath(defaultFileName, exportFormat);
       if (!selected) return;
       if (exportFormat === 'studio') {
@@ -2753,6 +2765,18 @@
   >
     <div class="export-content">
       <p>{t('exportDescription')}</p>
+      <div class="export-target-field">
+        <span>{t('exportContentLabel')}</span>
+        <SegmentedControl
+          ariaLabel={t('exportContentLabel')}
+          value={exportContent}
+          options={[
+            { value: 'translation', label: t('exportContentTranslation') },
+            { value: 'original-from-translation', label: t('exportContentOriginalFromTranslation') },
+          ]}
+          onchange={(value) => changeExportContent(value as ExportTrackTarget)}
+        />
+      </div>
       <div class="export-options">
         <label>
           <span>{t('exportFormat')}</span>
@@ -2793,7 +2817,7 @@
       {/if}
       <section class="export-preview">
         <h2>{t('exportPreview')}</h2>
-        <pre>{exportPreview || t('noTranslatedCues')}</pre>
+        <pre>{exportPreview || (exportContent === 'original-from-translation' ? t('noOriginalCues') : t('noTranslatedCues'))}</pre>
       </section>
       {#if exportSummary.error || exportFailure}<div class="error-banner" role="alert">{exportFailure || exportSummary.error}</div>{/if}
     </div>

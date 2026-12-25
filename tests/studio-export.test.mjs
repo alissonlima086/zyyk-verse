@@ -231,3 +231,85 @@ test('falha quando a trilha está vazia ou possui cue com duração inválida', 
     fps: 60,
   }));
 });
+
+test('exporta letra original em .lve.json com timer agregado e composição entrada/saída das sublinhas', () => {
+  const project = createEmptyProject('Original Studio');
+  const parsed = parseLyricsLocally('First original\nUnsynced original');
+  project.sourceSegments = parsed.sourceSegments;
+  project.translations = parsed.translations;
+  project.alignmentGroups = parsed.alignmentGroups;
+
+  const firstUnit = project.translations[0];
+  const variant = createVariant('Parte A\nParte B\nParte C');
+  firstUnit.variants = [variant];
+  firstUnit.selectedVariantId = variant.id;
+  firstUnit.lineIds = ['sub-a', 'sub-b', 'sub-c'];
+
+  project.syncTracks = [{
+    id: 'tr',
+    role: 'translation',
+    cues: [
+      {
+        id: 'cue-c',
+        targetIds: ['sub-c'],
+        startUs: 4_000_000,
+        endUs: 6_000_000,
+        textMode: 'selected-variant',
+        animation: {
+          entrance: 'fade',
+          entranceDurationFrames: 12,
+          entranceEasing: 'cubic-out',
+          exit: 'to-top',
+          exitDurationFrames: 18,
+          exitEasing: 'cubic-in',
+        },
+      },
+      {
+        id: 'cue-a',
+        targetIds: ['sub-a'],
+        startUs: 1_000_000,
+        endUs: 2_500_000,
+        textMode: 'selected-variant',
+        animation: {
+          entrance: 'from-bottom',
+          entranceDurationFrames: 10,
+          entranceEasing: 'cubic-out',
+          exit: 'fade',
+          exitDurationFrames: 12,
+          exitEasing: 'linear',
+        },
+      },
+      {
+        id: 'cue-b',
+        targetIds: ['sub-b'],
+        startUs: 2_500_000,
+        endUs: 4_000_000,
+        textMode: 'selected-variant',
+      },
+    ],
+  }];
+
+  const exported = createStudioProjectExport(project, 'original-from-translation', {
+    title: 'Original Studio',
+    width: 1920,
+    height: 1080,
+    fps: 60,
+  });
+
+  assert.equal(exported.totalCueCount, 1);
+  assert.equal(exported.exportedCueCount, 1);
+  assert.equal(exported.omittedCueCount, 0);
+
+  const doc = JSON.parse(exported.contents);
+  assert.equal(doc.tracks.length, 1);
+  assert.equal(doc.tracks[0].items.length, 1);
+  const item = doc.tracks[0].items[0];
+  assert.equal(item.content, 'First original');
+  assert.equal(item.start_frame, 60);
+  assert.equal(item.duration_frames, 300);
+  assert.equal(item.zyyk_effects.length, 1);
+  assert.equal(item.zyyk_effects[0].parameters.entrance, 'from-bottom');
+  assert.equal(item.zyyk_effects[0].parameters.entrance_duration_frames, 10);
+  assert.equal(item.zyyk_effects[0].parameters.exit, 'to-top');
+  assert.equal(item.zyyk_effects[0].parameters.exit_duration_frames, 18);
+});

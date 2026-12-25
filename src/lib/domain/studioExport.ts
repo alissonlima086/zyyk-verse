@@ -1,6 +1,11 @@
-import type { SyncCue, SyncRole, TextAnimationConfig, VerseProject } from '../types/project.ts';
+import type { SyncCue, TextAnimationConfig, VerseProject } from '../types/project.ts';
 import { newId } from './lyrics.ts';
-import { cueText, type SubtitleExport, type SubtitleValidationMessages } from './sync.ts';
+import {
+  resolveExportEntries,
+  type ExportTrackTarget,
+  type SubtitleExport,
+  type SubtitleValidationMessages,
+} from './sync.ts';
 import {
   detectStudioAnimationPreset,
   hasActiveTextAnimation,
@@ -164,23 +169,16 @@ function clampStudioDimension(value: number, max: number, fallback: number): num
  */
 export function createStudioProjectExport(
   project: VerseProject,
-  role: SyncRole,
+  target: ExportTrackTarget,
   options: StudioProjectExportOptions,
 ): SubtitleExport {
   const messages = options.messages ?? DEFAULT_MESSAGES;
-  const track = project.syncTracks.find((candidate) => candidate.role === role);
-  if (!track?.cues.length) throw new Error(messages.emptyTrack);
-  if (track.cues.some((cue) => cue.endUs <= cue.startUs)) {
-    throw new Error(messages.invalidCue);
-  }
+  const entries = resolveExportEntries(project, target, messages);
 
   const width = clampStudioDimension(options.width, 7680, 1920);
   const height = clampStudioDimension(options.height, 4320, 1080);
   const fps = clampStudioDimension(options.fps, 240, 60);
 
-  const entries = [...track.cues]
-    .sort((left, right) => left.startUs - right.startUs || left.endUs - right.endUs || left.id.localeCompare(right.id))
-    .map((cue) => ({ cue, text: cueText(project, cue, role) }));
   const exportable = entries.filter((entry) => entry.text.length > 0);
 
   const converted = exportable

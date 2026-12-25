@@ -23,6 +23,10 @@ e o projeto adota [Versionamento Semântico](https://semver.org/lang/pt-BR/).
 - ZYYK Studio `.lve.json` subtitle-only project exporter (format v2, aspect
   ratio/resolution presets, FPS `24`/`30`/`60`, overlap prevention with
   automatic `TEXT 2+` track spill, no audio tracks).
+- Option in the export modal to export the original lyrics with timing derived
+  from the translation cues (aggregating the first start time and last end time
+  when split into multiple translation sublines) across SRT, VTT, LRC, and
+  ZYYK Studio `.lve.json`.
 - Sandboxed Lua 5.4 plugin runtime (`mlua` vendored, MIT) with memory and
   instruction limits, full plugin CRUD (create, edit, enable/disable,
   import/export `.lua`, inline delete confirmation), automatic dispatch on
@@ -43,6 +47,10 @@ e o projeto adota [Versionamento Semântico](https://semver.org/lang/pt-BR/).
   (formato v2, presets de proporção/resolução, FPS `24`/`30`/`60`, prevenção
   de sobreposição com criação automática de faixas `TEXT 2+`, sem faixas de
   áudio).
+- Opção no modal de exportação para exportar a letra original usando o timer
+  derivado das traduções (usando o ponto inicial da primeira sublinha e o ponto
+  final da última quando dividida em múltiplos trechos) em SRT, VTT, LRC e
+  ZYYK Studio `.lve.json`.
 - Runtime sandboxed de plugins em Lua 5.4 (`mlua` vendored, MIT) com limites
   de memória e instruções, CRUD completo de plugins (criar, editar,
   ativar/desativar, importar/exportar `.lua`, exclusão com confirmação inline),

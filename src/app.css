@@ -2347,6 +2347,12 @@ button {
   line-height: 1.5;
 }
 
+.export-target-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
 .export-options {
   display: grid;
   grid-template-columns: 180px minmax(0, 1fr);
@@ -2360,6 +2366,7 @@ button {
   gap: 6px;
 }
 
+.export-target-field > span,
 .export-options label > span,
 .export-preview h2 {
   color: var(--text-secondary);

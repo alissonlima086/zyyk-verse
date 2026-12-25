@@ -16,6 +16,7 @@ import {
   cueNeighborLimits,
   cueContextAtTime,
   createSubtitleExport,
+  derivedOriginalCuesFromTranslation,
   formatClock,
   MIN_CUE_GAP_US,
   moveCueWithinNeighbors,
@@ -447,4 +448,61 @@ test('calcula a sublinha ativa por cue dedicado e por interpolação proporciona
   assert.equal(activeTranslationSublineIndex(group, unit, sharedUnitCue, 13.9), 0);
   assert.equal(activeTranslationSublineIndex(group, unit, sharedUnitCue, 14.0), 1);
   assert.equal(activeTranslationSublineIndex(group, unit, sharedUnitCue, 25.0), 1);
+});
+
+test('deriva cues da letra original usando início da primeira tradução e fim da última, e exporta em SRT, VTT e LRC', () => {
+  const project = createEmptyProject('Original Export');
+  const parsed = parseLyricsLocally('[Verse]\nSingle line\nSplit original line\nUnsynced line');
+  project.sourceSegments = parsed.sourceSegments;
+  project.translations = parsed.translations;
+  project.alignmentGroups = parsed.alignmentGroups;
+
+  const [singleUnit, splitUnit] = project.translations;
+  const vSingle = createVariant('Linha única');
+  singleUnit.variants = [vSingle];
+  singleUnit.selectedVariantId = vSingle.id;
+
+  const vSplit = createVariant('Parte 1\nParte 2\nParte 3');
+  splitUnit.variants = [vSplit];
+  splitUnit.selectedVariantId = vSplit.id;
+  splitUnit.lineIds = ['sp-1', 'sp-2', 'sp-3'];
+
+  // Cues propositalmente fora de ordem para validar min(startUs) e max(endUs)
+  project.syncTracks = [{
+    id: 'tr',
+    role: 'translation',
+    cues: [
+      { id: 'c-sp-3', targetIds: ['sp-3'], startUs: 5_000_000, endUs: 7_250_000, textMode: 'selected-variant' },
+      { id: 'c-single', targetIds: [singleUnit.id], startUs: 1_000_000, endUs: 2_500_000, textMode: 'selected-variant' },
+      { id: 'c-sp-1', targetIds: ['sp-1'], startUs: 3_000_000, endUs: 4_000_000, textMode: 'selected-variant' },
+      { id: 'c-sp-2', targetIds: ['sp-2'], startUs: 4_000_000, endUs: 5_000_000, textMode: 'selected-variant' },
+    ],
+  }];
+
+  const derived = derivedOriginalCuesFromTranslation(project);
+  assert.equal(derived.length, 2);
+  assert.equal(derived[0].startUs, 1_000_000);
+  assert.equal(derived[0].endUs, 2_500_000);
+  assert.equal(derived[1].startUs, 3_000_000);
+  assert.equal(derived[1].endUs, 7_250_000);
+
+  const srt = createSubtitleExport(project, 'original-from-translation', 'srt');
+  assert.equal(srt.exportedCueCount, 2);
+  assert.equal(srt.omittedCueCount, 0);
+  assert.equal(
+    srt.contents,
+    '1\n00:00:01,000 --> 00:00:02,500\nSingle line\n\n2\n00:00:03,000 --> 00:00:07,250\nSplit original line\n',
+  );
+
+  const vtt = createSubtitleExport(project, 'original-from-translation', 'vtt');
+  assert.equal(
+    vtt.contents,
+    'WEBVTT\n\n00:00:01.000 --> 00:00:02.500\nSingle line\n\n00:00:03.000 --> 00:00:07.250\nSplit original line\n',
+  );
+
+  const lrc = createSubtitleExport(project, 'original-from-translation', 'lrc');
+  assert.equal(
+    lrc.contents,
+    '[ti:Original Export]\n[by:ZYYK Verse]\n\n[00:01.00]Single line\n[00:03.00]Split original line\n',
+  );
 });

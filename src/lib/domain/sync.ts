@@ -1,5 +1,6 @@
 import type { AlignmentGroup, SyncCue, SyncRole, TranslationUnit, VerseProject } from '../types/project.ts';
 import { selectedVariant, translationLines } from './lyrics.ts';
+import { hasActiveTextAnimation, normalizeTextAnimation } from './studioAnimation.ts';
 
 export interface TimelineSnapResult {
   microseconds: number;
@@ -212,6 +213,7 @@ export function cueText(project: VerseProject, cue: SyncCue, role: SyncRole): st
 }
 
 export type SubtitleFormat = 'srt' | 'vtt' | 'lrc';
+export type ExportTrackTarget = SyncRole | 'original-from-translation';
 
 export interface SubtitleValidationMessages {
   emptyTrack: string;
@@ -230,20 +232,121 @@ const defaultSubtitleValidationMessages: SubtitleValidationMessages = {
   invalidCue: 'Há um cue com duração inválida. Ajuste seus limites antes de exportar.',
 };
 
-export function createSubtitleExport(
+/**
+ * Derives one cue per original verse group from its synchronized translation cues,
+ * spanning from the earliest translation start to the latest translation end.
+ */
+export function derivedOriginalCuesFromTranslation(project: VerseProject): SyncCue[] {
+  const translationTrack = project.syncTracks?.find((candidate) => candidate.role === 'translation');
+  if (!translationTrack?.cues.length) return [];
+
+  const sourceById = new Map(project.sourceSegments.map((segment) => [segment.id, segment]));
+  const translationById = new Map(project.translations.map((unit) => [unit.id, unit]));
+  const cuesByTargetId = new Map<string, SyncCue[]>();
+  for (const cue of translationTrack.cues) {
+    for (const id of cue.targetIds) {
+      const list = cuesByTargetId.get(id);
+      if (list) list.push(cue);
+      else cuesByTargetId.set(id, [cue]);
+    }
+  }
+
+  const derived: SyncCue[] = [];
+  for (const group of project.alignmentGroups) {
+    const lineSourceIds = group.sourceSegmentIds.filter((id) => {
+      const segment = sourceById.get(id);
+      return segment?.kind === 'line' && segment.text.trim().length > 0;
+    });
+    if (!lineSourceIds.length) continue;
+
+    const groupCueSet = new Set<SyncCue>();
+    for (const unitId of group.translationUnitIds) {
+      const unit = translationById.get(unitId);
+      if (!unit) continue;
+      for (const targetId of [unit.id, ...(unit.lineIds ?? [])]) {
+        for (const cue of cuesByTargetId.get(targetId) ?? []) {
+          groupCueSet.add(cue);
+        }
+      }
+    }
+    if (groupCueSet.size === 0) continue;
+
+    const groupCues = [...groupCueSet];
+    let firstCue = groupCues[0];
+    let lastCue = groupCues[0];
+    for (const cue of groupCues) {
+      if (cue.startUs < firstCue.startUs || (cue.startUs === firstCue.startUs && cue.endUs < firstCue.endUs)) {
+        firstCue = cue;
+      }
+      if (cue.endUs > lastCue.endUs || (cue.endUs === lastCue.endUs && cue.startUs > lastCue.startUs)) {
+        lastCue = cue;
+      }
+    }
+
+    let animation: SyncCue['animation'];
+    if (firstCue.animation || lastCue.animation) {
+      const firstAnim = normalizeTextAnimation(firstCue.animation);
+      const lastAnim = normalizeTextAnimation(lastCue.animation);
+      const composed = {
+        entrance: firstAnim.entrance,
+        entranceDurationFrames: firstAnim.entranceDurationFrames,
+        entranceEasing: firstAnim.entranceEasing,
+        exit: lastAnim.exit,
+        exitDurationFrames: lastAnim.exitDurationFrames,
+        exitEasing: lastAnim.exitEasing,
+      };
+      if (hasActiveTextAnimation(composed)) animation = composed;
+    }
+
+    derived.push({
+      id: `derived-source-${group.id}`,
+      targetIds: lineSourceIds,
+      startUs: firstCue.startUs,
+      endUs: lastCue.endUs,
+      textMode: 'source',
+      ...(animation ? { animation } : {}),
+    });
+  }
+
+  return sortedCues(derived);
+}
+
+/**
+ * Resolves and validates ordered `(cue, text)` pairs for subtitle or Studio export.
+ */
+export function resolveExportEntries(
   project: VerseProject,
-  role: SyncRole,
-  format: SubtitleFormat,
+  target: ExportTrackTarget,
   messages: SubtitleValidationMessages = defaultSubtitleValidationMessages,
-): SubtitleExport {
-  const track = project.syncTracks.find((candidate) => candidate.role === role);
+): Array<{ cue: SyncCue; text: string }> {
+  if (target === 'original-from-translation') {
+    const translationTrack = project.syncTracks?.find((candidate) => candidate.role === 'translation');
+    if (!translationTrack?.cues.length) throw new Error(messages.emptyTrack);
+    if (translationTrack.cues.some((cue) => cue.endUs <= cue.startUs)) {
+      throw new Error(messages.invalidCue);
+    }
+    const cues = derivedOriginalCuesFromTranslation(project);
+    if (!cues.length) throw new Error(messages.emptyTrack);
+    return cues.map((cue) => ({ cue, text: cueText(project, cue, 'source') }));
+  }
+
+  const track = project.syncTracks?.find((candidate) => candidate.role === target);
   if (!track?.cues.length) throw new Error(messages.emptyTrack);
   if (track.cues.some((cue) => cue.endUs <= cue.startUs)) {
     throw new Error(messages.invalidCue);
   }
-  const entries = [...track.cues]
-    .sort((a, b) => a.startUs - b.startUs || a.endUs - b.endUs)
-    .map((cue) => ({ cue, text: cueText(project, cue, role) }));
+  return [...track.cues]
+    .sort((a, b) => a.startUs - b.startUs || a.endUs - b.endUs || a.id.localeCompare(b.id))
+    .map((cue) => ({ cue, text: cueText(project, cue, target) }));
+}
+
+export function createSubtitleExport(
+  project: VerseProject,
+  target: ExportTrackTarget,
+  format: SubtitleFormat,
+  messages: SubtitleValidationMessages = defaultSubtitleValidationMessages,
+): SubtitleExport {
+  const entries = resolveExportEntries(project, target, messages);
   const exportable = entries.filter((entry) => entry.text);
   const blocks = exportable.map(({ cue, text }, index) => {
     if (format === 'srt') return `${index + 1}\n${subtitleTime(cue.startUs, ',')} --> ${subtitleTime(cue.endUs, ',')}\n${text}`;
@@ -279,8 +382,8 @@ function lrcMetadata(value: string): string {
 
 export function projectToSrt(
   project: VerseProject,
-  role: SyncRole,
+  target: ExportTrackTarget,
   messages: SubtitleValidationMessages = defaultSubtitleValidationMessages,
 ): string {
-  return createSubtitleExport(project, role, 'srt', messages).contents;
+  return createSubtitleExport(project, target, 'srt', messages).contents;
 }
