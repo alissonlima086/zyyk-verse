@@ -10,6 +10,8 @@ e o projeto adota [Versionamento Semântico](https://semver.org/lang/pt-BR/).
 
 ## [Unreleased] — Não lançado
 
+## [0.1.8] - 2026-12-24
+
 ### English
 
 #### Added
@@ -447,7 +449,8 @@ e o projeto adota [Versionamento Semântico](https://semver.org/lang/pt-BR/).
 - Distribuição Linux em AppImage com fontes correspondentes e informações de
   conformidade.
 
-[Unreleased]: https://github.com/alissonlima086/zyyk-verse/compare/v0.1.7...HEAD
+[Unreleased]: https://github.com/alissonlima086/zyyk-verse/compare/v0.1.8...HEAD
+[0.1.8]: https://github.com/alissonlima086/zyyk-verse/compare/v0.1.7...v0.1.8
 [0.1.7]: https://github.com/alissonlima086/zyyk-verse/compare/v0.1.6...v0.1.7
 [0.1.6]: https://github.com/alissonlima086/zyyk-verse/compare/v0.1.5...v0.1.6
 [0.1.5]: https://github.com/alissonlima086/zyyk-verse/compare/v0.1.4...v0.1.5
