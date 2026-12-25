@@ -28,6 +28,38 @@
   import Menu from '#lib/components/ui/Menu.svelte';
   import ModalShell from '#lib/components/ui/ModalShell.svelte';
   import SegmentedControl from '#lib/components/ui/SegmentedControl.svelte';
+  import SettingsModal from '#lib/components/settings/SettingsModal.svelte';
+  import CueAnimationInspector, {
+    type AnimationChangeDetail,
+    type CueSublineOption,
+  } from '#lib/components/studio/CueAnimationInspector.svelte';
+  import StudioExportFields from '#lib/components/export/StudioExportFields.svelte';
+  import {
+    createDefaultStudioExportDefaults,
+    hasActiveTextAnimation,
+    normalizeTextAnimation,
+  } from '#lib/domain/studioAnimation.ts';
+  import { createStudioProjectExport } from '#lib/domain/studioExport.ts';
+  import {
+    applyLuaAnimationPatches,
+    buildCueAnimationEventContext,
+    createDefaultAppSettings,
+    type AppSettings,
+    type LuaEventName,
+    type LuaPluginInfo,
+  } from '#lib/domain/pluginPatches.ts';
+  import { loadAppSettings, saveAppSettings } from '#lib/services/appConfigBackend.ts';
+  import {
+    chooseLuaExportPath,
+    chooseLuaImportPath,
+    deleteLuaPlugin,
+    exportLuaPlugin,
+    importLuaPlugin,
+    listLuaPlugins,
+    runLuaEvent,
+    saveLuaPlugin,
+    toggleLuaPlugin,
+  } from '#lib/services/pluginBackend.ts';
   import {
     chooseAudioFile,
     chooseExportPath,
@@ -62,13 +94,19 @@
     AlignmentGroup,
     ProgressStatus,
     SourceSegment,
+    StudioExportDefaults,
     SyncCue,
     SyncRole,
     SyncTrack,
+    TextAnimationConfig,
+    TextAnimationEntrance,
+    TextAnimationExit,
     TranslationUnit,
     VaultEntry,
     VerseProject,
   } from '#lib/types/project.ts';
+
+  type ExportFormatOption = SubtitleFormat | 'studio';
 
   let locale = $state<Locale>('pt-BR');
   const t = (key: Parameters<typeof translate>[1], params?: TranslationParams) => translate(locale, key, params);
@@ -80,7 +118,12 @@
   let detailsOpen = $state(false);
   let showImport = $state(false);
   let showExport = $state(false);
-  let exportFormat = $state<SubtitleFormat>('srt');
+  let showSettings = $state(false);
+  let appSettings = $state<AppSettings>(createDefaultAppSettings());
+  let luaPlugins = $state<LuaPluginInfo[]>([]);
+  let luaPluginsDir = $state('');
+  let exportFormat = $state<ExportFormatOption>('srt');
+  let studioExportTitle = $state('');
   let exportPath = $state('');
   let exportFailure = $state('');
   let exporting = $state(false);
@@ -88,6 +131,8 @@
   let importTitle = $state(t('newSong'));
   let importError = $state('');
   let selectedGroupId = $state<string | null>(null);
+  let selectedSublineIndex = $state(0);
+  let lastSelectedGroupId: string | null = null;
   let editingKey: string | null = null;
   let editingStartVersion = 0;
   let editingTranslationUnit: TranslationUnit | null = null;
@@ -205,14 +250,31 @@
     const parsed = parseLyricsLocally(importText);
     return { lineCount: parsed.lineCount, sectionCount: parsed.sectionCount };
   });
+  const studioExportDefaults = $derived<StudioExportDefaults>(
+    project.studioExportDefaults ?? createDefaultStudioExportDefaults(),
+  );
   const exportSummary = $derived.by(() => {
     if (!showExport) return { result: null, error: '' };
+    const messages = {
+      emptyTrack: t('emptySyncTrack'),
+      invalidCue: t('invalidCue'),
+    };
     try {
+      if (exportFormat === 'studio') {
+        return {
+          result: createStudioProjectExport(project, syncRole, {
+            title: studioExportTitle.trim() || project.metadata.title || t('untitled'),
+            width: studioExportDefaults.width,
+            height: studioExportDefaults.height,
+            fps: studioExportDefaults.fps,
+            defaultAnimation: studioExportDefaults.defaultAnimation,
+            messages,
+          }),
+          error: '',
+        };
+      }
       return {
-        result: createSubtitleExport(project, syncRole, exportFormat, {
-          emptyTrack: t('emptySyncTrack'),
-          invalidCue: t('invalidCue'),
-        }),
+        result: createSubtitleExport(project, syncRole, exportFormat, messages),
         error: '',
       };
     } catch (error) {
@@ -222,7 +284,45 @@
   const exportPreview = $derived(exportSummary.result?.contents.slice(0, 1_600) ?? '');
   const selectedGroup = $derived(project.alignmentGroups.find((group) => group.id === selectedGroupId) ?? null);
   const selectedUnit = $derived(translationFor(selectedGroup));
+  const selectedGroupSyncedSublines = $derived.by<CueSublineOption[]>(() => {
+    if (!selectedGroup || !selectedUnit) return [];
+    const lines = translationLines(selectedUnit);
+    const items: CueSublineOption[] = [];
+    for (let idx = 0; idx < lines.length; idx += 1) {
+      const cue = cueForTranslationLine(selectedGroup, idx);
+      if (cue) items.push({ index: idx, cue, text: lines[idx] ?? '' });
+    }
+    return items;
+  });
+  const hasEnabledAnimationPlugins = $derived(
+    luaPlugins.some(
+      (plugin) =>
+        plugin.enabled
+        && (
+          plugin.events.includes('*')
+          || plugin.events.includes('cue.animation.exit.changed')
+          || plugin.events.includes('cue.animation.entrance.changed')
+        ),
+    ),
+  );
+
+  $effect(() => {
+    if (selectedGroupId !== lastSelectedGroupId) {
+      lastSelectedGroupId = selectedGroupId;
+      if (selectedGroupSyncedSublines.length > 0 && !selectedGroupSyncedSublines.some((entry) => entry.index === selectedSublineIndex)) {
+        selectedSublineIndex = selectedGroupSyncedSublines[0].index;
+      } else if (selectedGroupSyncedSublines.length === 0) {
+        selectedSublineIndex = 0;
+      }
+      return;
+    }
+    const maxIndex = selectedUnit ? Math.max(0, translationLines(selectedUnit).length - 1) : 0;
+    if (selectedSublineIndex > maxIndex) selectedSublineIndex = 0;
+  });
   const activeTrack = $derived(project.syncTracks?.find((track) => track.role === syncRole) ?? null);
+  const hasAnyProjectAnimation = $derived(
+    (activeTrack?.cues ?? []).some((cue) => hasActiveTextAnimation(cue.animation)),
+  );
   const activeCuesSorted = $derived.by(() => sortedCues(activeTrack?.cues ?? []));
   const playheadContext = $derived.by(() => {
     return cueContextAtTime(activeCuesSorted, currentTime);
@@ -1529,14 +1629,295 @@
     return project.metadata.title.trim().replace(/[^\p{L}\p{N}._-]+/gu, '-').replace(/^-|-$/g, '') || t('exportFallbackName');
   }
 
+  async function refreshLuaPlugins() {
+    try {
+      const response = await listLuaPlugins();
+      luaPluginsDir = response.pluginsDir;
+      luaPlugins = response.plugins;
+    } catch (error) {
+      recordUiError('list lua plugins', error);
+    }
+  }
+
+  async function handleSaveSettings(next: AppSettings) {
+    try {
+      const saved = await saveAppSettings(next);
+      appSettings = saved;
+      if (!saved.studioIntegrationEnabled && exportFormat === 'studio') {
+        exportFormat = 'srt';
+        exportPath = '';
+      }
+      notify(t('settingsSaved'));
+    } catch (error) {
+      recordUiError('save app settings', error);
+      notify(t('settingsSaveFailed'));
+    }
+  }
+
+  async function handleSaveLuaPlugin(code: string, id: string | null): Promise<string | null> {
+    try {
+      await saveLuaPlugin({ id, code });
+      await refreshLuaPlugins();
+      notify(t('pluginsSaved'));
+      return null;
+    } catch (error) {
+      recordUiError('save lua plugin', error);
+      if (error instanceof Error && error.message.trim()) return error.message.trim();
+      if (typeof error === 'string' && error.trim()) return error.trim();
+      return t('pluginsActionFailed');
+    }
+  }
+
+  async function handleToggleLuaPlugin(id: string, enabled: boolean) {
+    try {
+      await toggleLuaPlugin(id, enabled);
+      await refreshLuaPlugins();
+    } catch (error) {
+      recordUiError('toggle lua plugin', error);
+      notify(t('pluginsActionFailed'));
+    }
+  }
+
+  async function handleDeleteLuaPlugin(id: string) {
+    try {
+      await deleteLuaPlugin(id);
+      await refreshLuaPlugins();
+      notify(t('pluginsDeleted'));
+    } catch (error) {
+      recordUiError('delete lua plugin', error);
+      notify(t('pluginsActionFailed'));
+    }
+  }
+
+  async function handleImportLuaPlugin() {
+    try {
+      const path = await chooseLuaImportPath({ title: t('pluginsImport') });
+      if (!path) return;
+      const imported = await importLuaPlugin(path);
+      await refreshLuaPlugins();
+      notify(t('pluginsImported', { name: imported.name }));
+    } catch (error) {
+      recordUiError('import lua plugin', error);
+      notify(t('pluginsActionFailed'));
+    }
+  }
+
+  async function handleExportLuaPlugin(plugin: LuaPluginInfo) {
+    try {
+      const path = await chooseLuaExportPath(`${plugin.id}.lua`, { title: t('pluginsExport') });
+      if (!path) return;
+      await exportLuaPlugin(plugin.id, path);
+      notify(t('pluginsExported'));
+    } catch (error) {
+      recordUiError('export lua plugin', error);
+      notify(t('pluginsActionFailed'));
+    }
+  }
+
+  const ANIMATION_ENTRANCE_KEYS: Record<TextAnimationEntrance, Parameters<typeof translate>[1]> = {
+    none: 'animationEntranceNone',
+    fade: 'animationEntranceFade',
+    'from-bottom': 'animationEntranceFromBottom',
+    'from-top': 'animationEntranceFromTop',
+    'from-left': 'animationEntranceFromLeft',
+    'from-right': 'animationEntranceFromRight',
+    scale: 'animationEntranceScale',
+    pop: 'animationEntrancePop',
+    'rotate-cw': 'animationEntranceRotateCw',
+    'rotate-ccw': 'animationEntranceRotateCcw',
+  };
+
+  const ANIMATION_EXIT_KEYS: Record<TextAnimationExit, Parameters<typeof translate>[1]> = {
+    none: 'animationExitNone',
+    fade: 'animationExitFade',
+    'to-bottom': 'animationExitToBottom',
+    'to-top': 'animationExitToTop',
+    'to-left': 'animationExitToLeft',
+    'to-right': 'animationExitToRight',
+    scale: 'animationExitScale',
+    pop: 'animationExitPop',
+    'rotate-cw': 'animationExitRotateCw',
+    'rotate-ccw': 'animationExitRotateCcw',
+  };
+
+  function animationSummaryLabel(animation?: TextAnimationConfig | null): string {
+    if (!hasActiveTextAnimation(animation)) return t('animationBadgeNone');
+    const normalized = normalizeTextAnimation(animation);
+    const parts: string[] = [];
+    if (normalized.entrance !== 'none') parts.push(t(ANIMATION_ENTRANCE_KEYS[normalized.entrance]));
+    if (normalized.exit !== 'none') parts.push(t(ANIMATION_EXIT_KEYS[normalized.exit]));
+    return parts.join(' / ');
+  }
+
+  function dispatchLuaAnimationEvents(
+    cue: SyncCue,
+    eventsToFire: Array<{ type: LuaEventName; previousValue: string; newValue: string }>,
+    options: { createUndoCheckpoint: boolean; notifyIfNoChanges: boolean },
+  ) {
+    const subscribed = eventsToFire.filter((ev) =>
+      luaPlugins.some(
+        (plugin) => plugin.enabled && (plugin.events.includes('*') || plugin.events.includes(ev.type)),
+      ),
+    );
+    if (subscribed.length === 0) {
+      if (options.notifyIfNoChanges) notify(t('pluginsNoChanges'));
+      return;
+    }
+
+    const context = buildCueAnimationEventContext(project, syncRole, cue.id);
+    if (!context) return;
+    const versionAtDispatch = changeVersion;
+    const projectIdAtDispatch = project.metadata.id;
+
+    void (async () => {
+      try {
+        const allPatches = [];
+        const allErrors = [];
+        for (const ev of subscribed) {
+          const res = await runLuaEvent({
+            event: {
+              type: ev.type,
+              trackRole: syncRole,
+              cueId: cue.id,
+              previousValue: ev.previousValue,
+              newValue: ev.newValue,
+            },
+            context,
+          });
+          allPatches.push(...res.patches);
+          allErrors.push(...res.errors);
+        }
+        if (allErrors.length > 0) {
+          const first = allErrors[0];
+          notify(t('pluginsSyntaxError', { name: first.pluginName, message: first.message }));
+        }
+        if (
+          allPatches.length > 0
+          && project.metadata.id === projectIdAtDispatch
+          && changeVersion === versionAtDispatch
+        ) {
+          if (options.createUndoCheckpoint) remember(t('pluginAnimationSync'));
+          const applied = applyLuaAnimationPatches(project, syncRole, allPatches, context);
+          if (applied.appliedCount > 0) {
+            touch();
+            notify(t('pluginsPatchesApplied', { count: applied.appliedCount }));
+          } else {
+            if (options.createUndoCheckpoint) discardUnchangedCheckpoint();
+            if (options.notifyIfNoChanges && allErrors.length === 0) notify(t('pluginsNoChanges'));
+          }
+        } else if (options.notifyIfNoChanges && allErrors.length === 0) {
+          notify(t('pluginsNoChanges'));
+        }
+      } catch (error) {
+        recordUiError('run lua event', error);
+      }
+    })();
+  }
+
+  function handleCueAnimationChange(detail: AnimationChangeDetail) {
+    remember(t('animationEdit'));
+    detail.cue.animation = hasActiveTextAnimation(detail.nextConfig)
+      ? normalizeTextAnimation(detail.nextConfig)
+      : undefined;
+    touch();
+
+    const eventsToFire: Array<{ type: LuaEventName; previousValue: string; newValue: string }> = [];
+    if (detail.field === 'preset') {
+      if (detail.previousConfig.entrance !== detail.nextConfig.entrance) {
+        eventsToFire.push({
+          type: 'cue.animation.entrance.changed',
+          previousValue: detail.previousConfig.entrance,
+          newValue: detail.nextConfig.entrance,
+        });
+      }
+      if (detail.previousConfig.exit !== detail.nextConfig.exit) {
+        eventsToFire.push({
+          type: 'cue.animation.exit.changed',
+          previousValue: detail.previousConfig.exit,
+          newValue: detail.nextConfig.exit,
+        });
+      }
+    } else if (detail.field === 'entrance' && detail.previousConfig.entrance !== detail.nextConfig.entrance) {
+      eventsToFire.push({
+        type: 'cue.animation.entrance.changed',
+        previousValue: detail.previousConfig.entrance,
+        newValue: detail.nextConfig.entrance,
+      });
+    } else if (detail.field === 'exit' && detail.previousConfig.exit !== detail.nextConfig.exit) {
+      eventsToFire.push({
+        type: 'cue.animation.exit.changed',
+        previousValue: detail.previousConfig.exit,
+        newValue: detail.nextConfig.exit,
+      });
+    }
+
+    if (eventsToFire.length > 0) {
+      dispatchLuaAnimationEvents(detail.cue, eventsToFire, {
+        createUndoCheckpoint: false,
+        notifyIfNoChanges: false,
+      });
+    }
+  }
+
+  function handleRunLuaPluginsForCue(cueId: string) {
+    const cue = activeTrack?.cues.find((candidate) => candidate.id === cueId);
+    if (!cue) return;
+    const normalized = normalizeTextAnimation(cue.animation);
+    dispatchLuaAnimationEvents(
+      cue,
+      [
+        {
+          type: 'cue.animation.exit.changed',
+          previousValue: normalized.exit,
+          newValue: normalized.exit,
+        },
+        {
+          type: 'cue.animation.entrance.changed',
+          previousValue: normalized.entrance,
+          newValue: normalized.entrance,
+        },
+      ],
+      {
+        createUndoCheckpoint: true,
+        notifyIfNoChanges: true,
+      },
+    );
+  }
+
+  function handleClearSublineAnimation(cueId: string) {
+    const cue = activeTrack?.cues.find((candidate) => candidate.id === cueId);
+    if (!cue || !hasActiveTextAnimation(cue.animation)) return;
+    remember(t('animationClearSublineEdit'));
+    cue.animation = undefined;
+    touch();
+    notify(t('animationClearedSubline'));
+  }
+
+  function handleClearAllAnimations() {
+    const animated = (activeTrack?.cues ?? []).filter((cue) => hasActiveTextAnimation(cue.animation));
+    if (animated.length === 0) return;
+    remember(t('animationClearAllEdit'));
+    for (const cue of animated) {
+      cue.animation = undefined;
+    }
+    touch();
+    notify(t('animationClearedAll', { count: animated.length }));
+  }
+
+  function updateStudioExportDefaults(next: StudioExportDefaults) {
+    project.studioExportDefaults = { ...next };
+    touch();
+  }
+
   function openExportModal() {
     exportFormat = 'srt';
+    studioExportTitle = project.metadata.title;
     exportPath = '';
     exportFailure = '';
     showExport = true;
   }
 
-  function changeExportFormat(format: SubtitleFormat) {
+  function changeExportFormat(format: ExportFormatOption) {
     exportFormat = format;
     exportPath = '';
     exportFailure = '';
@@ -1545,9 +1926,19 @@
   async function selectExportPath() {
     exportFailure = '';
     try {
-      const selected = await chooseExportPath(`${exportBaseName()}-${t('exportTranslationSuffix')}.${exportFormat}`, exportFormat);
+      const extension = exportFormat === 'studio' ? 'lve.json' : exportFormat;
+      const defaultFileName = exportFormat === 'studio'
+        ? `${exportBaseName()}.${extension}`
+        : `${exportBaseName()}-${t('exportTranslationSuffix')}.${extension}`;
+      const selected = await chooseExportPath(defaultFileName, exportFormat);
       if (!selected) return;
-      exportPath = selected.toLowerCase().endsWith(`.${exportFormat}`) ? selected : `${selected}.${exportFormat}`;
+      if (exportFormat === 'studio') {
+        exportPath = selected.toLowerCase().endsWith('.lve.json')
+          ? selected
+          : `${selected.replace(/\.json$/i, '')}.lve.json`;
+      } else {
+        exportPath = selected.toLowerCase().endsWith(`.${extension}`) ? selected : `${selected}.${extension}`;
+      }
     } catch (error) {
       recordUiError('export path selection', error);
       exportFailure = t('exportFailed');
@@ -1562,7 +1953,7 @@
     try {
       await writeExportFile(exportPath, result.contents);
       showExport = false;
-      notify(t('exportCompleted', { format: exportFormat.toUpperCase() }));
+      notify(t('exportCompleted', { format: exportFormat === 'studio' ? 'LVE.JSON' : exportFormat.toUpperCase() }));
     } catch (error) {
       recordUiError('subtitle export', error);
       exportFailure = t('exportFailed');
@@ -1655,6 +2046,12 @@
     if (timelineContent) timelineResizeObserver.observe(timelineContent);
     let unlistenDrop: (() => void) | undefined;
     void (async () => {
+      try {
+        appSettings = await loadAppSettings();
+      } catch (error) {
+        recordUiError('load app settings', error);
+      }
+      await refreshLuaPlugins();
       const storedVault = localStorage.getItem('zyykVerse.vaultPath');
       if (storedVault) {
         vaultPath = storedVault;
@@ -1793,6 +2190,15 @@
       >
         <Icon name="download" size={14} />
         <span>{t('exportAction')}</span>
+      </button>
+      <button
+        type="button"
+        class="icon-button"
+        onclick={() => { showSettings = true; }}
+        aria-label={t('settings')}
+        title={t('settings')}
+      >
+        <Icon name="settings" size={16} />
       </button>
     </div>
   </header>
@@ -1989,25 +2395,61 @@
                       <div
                         class="translation-subline"
                         class:timed={Boolean(translationLineCue)}
+                        class:inspected={appSettings.studioIntegrationEnabled && Boolean(translationLineCue) && detailsOpen && selectedGroupId === group.id && selectedSublineIndex === translationLineIndex}
                         class:playhead-subline-current={activeSublineIndex === translationLineIndex}
                       >
                         <div class="line-text translation-text">
-                          <textarea data-translation-line-id={translationLineId} rows="1" value={translationLine} placeholder={translationLineIndex === 0 ? t('writeTranslation') : t('continueTranslation')} onfocus={(event) => { selectedGroupId = group.id; beginTranslationEdit(unit, `translation-${unit.id}-${translationLineIndex}`); scheduleTextareaResize(event.currentTarget); }} onbeforeinput={() => beginTranslationEdit(unit, `translation-${unit.id}-${translationLineIndex}`)} onblur={endEdit} onkeydown={(event) => { if (event.key === 'Enter') { event.preventDefault(); addTranslationLine(group, translationLineIndex); } }} oninput={(event) => { const value = event.currentTarget.value.replace(/\r?\n/g, ' '); event.currentTarget.value = value; updateTranslationLine(unit, translationLineIndex, value); scheduleTextareaResize(event.currentTarget); }} aria-label={t('translationSublineLabel', { line: lineNumber(index), subline: translationLineIndex + 1 })}></textarea>
+                          <textarea data-translation-line-id={translationLineId} rows="1" value={translationLine} placeholder={translationLineIndex === 0 ? t('writeTranslation') : t('continueTranslation')} onfocus={(event) => { selectedGroupId = group.id; selectedSublineIndex = translationLineIndex; beginTranslationEdit(unit, `translation-${unit.id}-${translationLineIndex}`); scheduleTextareaResize(event.currentTarget); }} onbeforeinput={() => beginTranslationEdit(unit, `translation-${unit.id}-${translationLineIndex}`)} onblur={endEdit} onkeydown={(event) => { if (event.key === 'Enter') { event.preventDefault(); addTranslationLine(group, translationLineIndex); } }} oninput={(event) => { const value = event.currentTarget.value.replace(/\r?\n/g, ' '); event.currentTarget.value = value; updateTranslationLine(unit, translationLineIndex, value); scheduleTextareaResize(event.currentTarget); }} aria-label={t('translationSublineLabel', { line: lineNumber(index), subline: translationLineIndex + 1 })}></textarea>
                           <button type="button" class="copy-line" onclick={(event) => { event.stopPropagation(); void copyLine(translationLine, 'translation'); }} title={t('copySubline')} aria-label={t('copySublineNumber', { number: translationLineIndex + 1 })}>
                             <Icon name="content_copy" size={14} />
                           </button>
                         </div>
+                        {#if appSettings.studioIntegrationEnabled && translationLineCue}
+                          <div class="subline-studio-bar">
+                            <button
+                              type="button"
+                              class="subline-anim-pill"
+                              class:active={hasActiveTextAnimation(translationLineCue.animation)}
+                              title={t('animationInspectSublineTitle')}
+                              onclick={(event) => {
+                                event.stopPropagation();
+                                selectedGroupId = group.id;
+                                selectedSublineIndex = translationLineIndex;
+                                detailsOpen = true;
+                              }}
+                            >
+                              <Icon name="animation" size={13} />
+                              <span>{animationSummaryLabel(translationLineCue.animation)}</span>
+                            </button>
+                            {#if hasEnabledAnimationPlugins}
+                              <button
+                                type="button"
+                                class="subline-plugin-run"
+                                title={t('pluginsRunForCueTitle')}
+                                aria-label={t('pluginsRunForCueTitle')}
+                                onclick={(event) => {
+                                  event.stopPropagation();
+                                  selectedGroupId = group.id;
+                                  selectedSublineIndex = translationLineIndex;
+                                  handleRunLuaPluginsForCue(translationLineCue.id);
+                                }}
+                              >
+                                <Icon name="bolt" size={13} />
+                              </button>
+                            {/if}
+                          </div>
+                        {/if}
                         <div class="row-timing" class:timed={Boolean(translationLineCue)}>
                           {#if translationLineCue}
-                            <button type="button" class="time-readout tabular-nums" onclick={(event) => { event.stopPropagation(); seekTo(translationLineCue.startUs / 1_000_000); }}>
+                            <button type="button" class="time-readout tabular-nums" onclick={(event) => { event.stopPropagation(); selectedGroupId = group.id; selectedSublineIndex = translationLineIndex; seekTo(translationLineCue.startUs / 1_000_000); }}>
                               {formatClock(translationLineCue.startUs / 1_000_000, true)} - {formatClock(translationLineCue.endUs / 1_000_000, true)}
                             </button>
                           {:else}
                             <span class="time-placeholder" aria-hidden="true">{t('noTiming')}</span>
                           {/if}
                           <div class="timing-controls">
-                            <button type="button" onclick={(event) => { event.stopPropagation(); setCueBoundary(group, 'start', translationLineIndex); }} title={t('setSublineIn')}>{t('inPoint')}</button>
-                            <button type="button" onclick={(event) => { event.stopPropagation(); setCueBoundary(group, 'end', translationLineIndex); }} title={t('setSublineOut')}>{t('outPoint')}</button>
+                            <button type="button" onclick={(event) => { event.stopPropagation(); selectedGroupId = group.id; selectedSublineIndex = translationLineIndex; setCueBoundary(group, 'start', translationLineIndex); }} title={t('setSublineIn')}>{t('inPoint')}</button>
+                            <button type="button" onclick={(event) => { event.stopPropagation(); selectedGroupId = group.id; selectedSublineIndex = translationLineIndex; setCueBoundary(group, 'end', translationLineIndex); }} title={t('setSublineOut')}>{t('outPoint')}</button>
                             {#if translationLineCue}
                               <button type="button" class="remove-timing" onclick={(event) => { event.stopPropagation(); removeCue(group, translationLineIndex); }} title={t('removeTiming')} aria-label={t('removeTiming')}>
                                 <Icon name="close" size={14} />
@@ -2126,6 +2568,20 @@
           <h2>{t('notes')}</h2>
           <textarea class="notes" rows="6" bind:value={selectedUnit.notes} aria-label={t('notes')} onfocus={() => beginEdit(`notes-${selectedUnit.id}`, t('notesEdit'))} onbeforeinput={() => beginEdit(`notes-${selectedUnit.id}`, t('notesEdit'))} onblur={endEdit} oninput={touch} placeholder={t('notesPlaceholder')}></textarea>
         </section>
+        {#if appSettings.studioIntegrationEnabled}
+          <CueAnimationInspector
+            syncedSublines={selectedGroupSyncedSublines}
+            {selectedSublineIndex}
+            {hasAnyProjectAnimation}
+            {hasEnabledAnimationPlugins}
+            onSelectSubline={(idx) => { selectedSublineIndex = idx; }}
+            onChangeAnimation={handleCueAnimationChange}
+            onClearSubline={handleClearSublineAnimation}
+            onClearAll={handleClearAllAnimations}
+            onRunPluginsForCue={handleRunLuaPluginsForCue}
+            {t}
+          />
+        {/if}
       {:else}
         <div class="details-empty">{t('selectVerse')}</div>
       {/if}
@@ -2300,10 +2756,13 @@
       <div class="export-options">
         <label>
           <span>{t('exportFormat')}</span>
-          <select class="nle-select" value={exportFormat} onchange={(event) => changeExportFormat(event.currentTarget.value as SubtitleFormat)}>
+          <select class="nle-select" value={exportFormat} onchange={(event) => changeExportFormat(event.currentTarget.value as ExportFormatOption)}>
             <option value="srt">SubRip (.srt)</option>
             <option value="vtt">WebVTT (.vtt)</option>
             <option value="lrc">LRC (.lrc)</option>
+            {#if appSettings.studioIntegrationEnabled}
+              <option value="studio">{t('exportFormatStudio')}</option>
+            {/if}
           </select>
         </label>
         <label class="export-path">
@@ -2314,6 +2773,15 @@
           </div>
         </label>
       </div>
+      {#if appSettings.studioIntegrationEnabled && exportFormat === 'studio'}
+        <StudioExportFields
+          studioTitle={studioExportTitle}
+          defaults={studioExportDefaults}
+          onTitleChange={(value) => { studioExportTitle = value; }}
+          onDefaultsChange={updateStudioExportDefaults}
+          {t}
+        />
+      {/if}
       {#if exportSummary.result?.omittedCueCount}
         <div class="export-warning" role="alert">
           <strong>{t('incompleteTranslationTitle')}</strong>
@@ -2334,6 +2802,23 @@
       <button type="button" class="button primary" onclick={confirmExport} disabled={exporting || !exportPath || !exportSummary.result?.exportedCueCount}>{exporting ? t('exporting') : t('exportAction')}</button>
     {/snippet}
   </ModalShell>
+{/if}
+
+{#if showSettings}
+  <SettingsModal
+    settings={appSettings}
+    plugins={luaPlugins}
+    pluginsDir={luaPluginsDir}
+    onSaveSettings={handleSaveSettings}
+    onRefreshPlugins={refreshLuaPlugins}
+    onSavePlugin={handleSaveLuaPlugin}
+    onTogglePlugin={handleToggleLuaPlugin}
+    onDeletePlugin={handleDeleteLuaPlugin}
+    onImportPlugin={handleImportLuaPlugin}
+    onExportPlugin={handleExportLuaPlugin}
+    onClose={() => { showSettings = false; }}
+    {t}
+  />
 {/if}
 
 {#if !vaultReady}

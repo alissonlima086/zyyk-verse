@@ -3,6 +3,8 @@
     deny(clippy::expect_used, clippy::panic, clippy::unwrap_used)
 )]
 
+mod app_config;
+mod lua_plugins;
 mod lyrics;
 mod media_server;
 mod model;
@@ -212,8 +214,8 @@ fn write_export_file(path: String, contents: String) -> Result<(), String> {
         .extension()
         .and_then(|value| value.to_str())
         .map(str::to_ascii_lowercase);
-    if !matches!(extension.as_deref(), Some("srt" | "vtt" | "lrc")) {
-        return Err("A exportação precisa usar a extensão .srt, .vtt ou .lrc.".to_owned());
+    if !matches!(extension.as_deref(), Some("srt" | "vtt" | "lrc" | "json")) {
+        return Err("A exportação precisa usar a extensão .srt, .vtt, .lrc ou .json.".to_owned());
     }
     if contents.len() > 20 * 1024 * 1024 {
         return Err("O arquivo exportado excede o limite de 20 MB.".to_owned());
@@ -263,6 +265,15 @@ pub fn run() {
             load_waveform_cache,
             save_waveform_cache,
             write_export_file,
+            app_config::load_app_settings,
+            app_config::save_app_settings,
+            lua_plugins::list_lua_plugins,
+            lua_plugins::save_lua_plugin,
+            lua_plugins::toggle_lua_plugin,
+            lua_plugins::delete_lua_plugin,
+            lua_plugins::import_lua_plugin,
+            lua_plugins::export_lua_plugin,
+            lua_plugins::run_lua_event,
         ])
         .build(context);
 
@@ -271,5 +282,24 @@ pub fn run() {
             let _keep_media_server_alive = &media_server;
         }),
         Err(error) => eprintln!("Erro fatal ao iniciar o ZYYK Verse: {error}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::write_export_file;
+
+    #[test]
+    fn write_export_file_allows_lve_json_and_rejects_unknown_extensions() {
+        let root = std::env::temp_dir().join(format!("zyyk-verse-export-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let json_path = root.join("project.lve.json");
+        write_export_file(json_path.to_string_lossy().into_owned(), "{}".to_owned()).unwrap();
+        assert_eq!(std::fs::read_to_string(&json_path).unwrap(), "{}");
+
+        let bad_path = root.join("notes.txt");
+        assert!(write_export_file(bad_path.to_string_lossy().into_owned(), "x".to_owned()).is_err());
+
+        let _ = std::fs::remove_dir_all(root);
     }
 }

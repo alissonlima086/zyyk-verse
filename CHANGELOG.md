@@ -10,6 +10,45 @@ e o projeto adota [Versionamento Semântico](https://semver.org/lang/pt-BR/).
 
 ## [Unreleased] — Não lançado
 
+### English
+
+#### Added
+
+- Settings modal in the topbar (`Integrations` and `Lua Plugins` tabs), stored
+  outside `.zyykverse` projects in the user config directory.
+- Opt-in ZYYK Studio integration toggle enabling per-subline `in`/`out` block
+  animations (`zyyk.block-animation@1`) with inline subline pills, clear
+  actions (single subline or entire project with inline confirmation), and
+  optional project-level `studioExportDefaults`.
+- ZYYK Studio `.lve.json` subtitle-only project exporter (format v2, aspect
+  ratio/resolution presets, FPS `24`/`30`/`60`, overlap prevention with
+  automatic `TEXT 2+` track spill, no audio tracks).
+- Sandboxed Lua 5.4 plugin runtime (`mlua` vendored, MIT) with memory and
+  instruction limits, full plugin CRUD (create, edit, enable/disable,
+  import/export `.lua`, inline delete confirmation), automatic dispatch on
+  animation changes/presets, and explicit per-subline plugin execution trigger.
+
+### Português
+
+#### Adicionado
+
+- Modal de Configurações na topbar (abas `Integrações` e `Plugins Lua`),
+  persistido fora dos projetos `.zyykverse` no diretório de configuração do
+  usuário.
+- Opção de ativar integração com o ZYYK Studio, habilitando animações
+  `in`/`out` de bloco por sublinha (`zyyk.block-animation@1`) com indicadores
+  na própria sublinha, limpeza segura (sublinha atual ou projeto inteiro com
+  confirmação inline) e `studioExportDefaults` opcionais no projeto.
+- Exportador de legendas no formato de projeto `.lve.json` do ZYYK Studio
+  (formato v2, presets de proporção/resolução, FPS `24`/`30`/`60`, prevenção
+  de sobreposição com criação automática de faixas `TEXT 2+`, sem faixas de
+  áudio).
+- Runtime sandboxed de plugins em Lua 5.4 (`mlua` vendored, MIT) com limites
+  de memória e instruções, CRUD completo de plugins (criar, editar,
+  ativar/desativar, importar/exportar `.lua`, exclusão com confirmação inline),
+  disparo automático ao alterar animações/presets e botão explícito para
+  executar plugins por sublinha.
+
 ## [0.1.7] - 2026-12-24
 
 ### English
