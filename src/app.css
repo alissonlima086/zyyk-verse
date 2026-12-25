@@ -771,6 +771,7 @@ button {
 .editor-panel {
   --editor-zoom: 1;
   --line-gutter-width: calc(44px * var(--editor-zoom));
+  --original-column-width: clamp(240px, 32%, 440px);
   grid-row: 2;
   min-width: 0;
   min-height: 0;
@@ -915,7 +916,7 @@ button {
 /* Column Headings */
 .column-headings {
   display: grid;
-  grid-template-columns: var(--line-gutter-width) minmax(0, 1fr) minmax(0, 1.2fr);
+  grid-template-columns: var(--line-gutter-width) var(--original-column-width) minmax(0, 1fr);
   border-bottom: 1px solid var(--border-subtle);
   background: var(--surface-panel-subtle);
 }
@@ -934,7 +935,7 @@ button {
 }
 
 .column-headings > div:first-of-type {
-  justify-content: flex-end;
+  justify-content: flex-start;
 }
 
 .column-headings > div + div {
@@ -1058,7 +1059,7 @@ button {
 .row-insert button {
   position: absolute;
   top: 50%;
-  left: calc(var(--line-gutter-width) + 28%);
+  left: calc(var(--line-gutter-width) + var(--original-column-width));
   width: calc(22px * var(--editor-zoom));
   height: calc(22px * var(--editor-zoom));
   display: grid;
@@ -1090,7 +1091,7 @@ button {
 .lyric-row {
   min-height: calc(60px * var(--editor-zoom));
   display: grid;
-  grid-template-columns: var(--line-gutter-width) minmax(0, 1fr) minmax(0, 1.2fr);
+  grid-template-columns: var(--line-gutter-width) var(--original-column-width) minmax(0, 1fr);
   border-bottom: 1px solid var(--border-subtle);
   background: var(--surface-base);
 }
@@ -1185,14 +1186,17 @@ button {
 .original-cell {
   display: flex;
   align-items: flex-start;
+  gap: calc(4px * var(--editor-zoom));
   border-right: 1px solid var(--border-subtle);
 }
 
 .original-lines {
+  flex: 1;
+  min-width: 0;
   width: 100%;
   display: flex;
   flex-direction: column;
-  align-items: flex-end;
+  align-items: stretch;
   gap: calc(6px * var(--editor-zoom));
 }
 
@@ -1205,7 +1209,7 @@ button {
 }
 
 .original-text {
-  justify-content: flex-end;
+  justify-content: flex-start;
 }
 
 .original-cell textarea,
@@ -1232,9 +1236,9 @@ button {
 }
 
 .original-cell textarea {
-  width: fit-content;
-  min-width: calc(120px * var(--editor-zoom));
-  max-width: 100%;
+  flex: 1;
+  width: 100%;
+  min-width: 0;
   text-align: left;
 }
 
@@ -1284,6 +1288,7 @@ button {
 
 .translation-cell textarea {
   width: 100%;
+  min-height: calc(30px * var(--editor-zoom));
   align-self: stretch;
 }
 
@@ -1315,7 +1320,15 @@ button {
   background: var(--surface-card);
   color: var(--text-secondary);
   cursor: pointer;
-  transition: border-color var(--transition-fast), background-color var(--transition-fast), color var(--transition-fast);
+  opacity: 0.22;
+  transition: opacity var(--transition-fast), border-color var(--transition-fast), background-color var(--transition-fast), color var(--transition-fast);
+}
+
+.lyric-row:hover .add-translation-line,
+.lyric-row:focus-within .add-translation-line,
+.lyric-row.selected .add-translation-line,
+.add-translation-line:focus-visible {
+  opacity: 1;
 }
 
 .add-translation-line:hover,
@@ -1323,6 +1336,12 @@ button {
   border-color: var(--accent-primary);
   background: var(--accent-subtle);
   color: var(--text-primary);
+}
+
+.add-translation-line:focus-visible {
+  border-color: var(--border-focus);
+  outline: 2px solid var(--border-focus);
+  outline-offset: 1px;
 }
 
 .insert-translation-line {
@@ -1354,6 +1373,12 @@ button {
   color: var(--text-primary);
 }
 
+.insert-translation-line:focus-visible {
+  border-color: var(--border-focus);
+  outline: 2px solid var(--border-focus);
+  outline-offset: 1px;
+}
+
 .remove-translation-line {
   position: absolute;
   top: 3px;
@@ -1364,16 +1389,30 @@ button {
   align-items: center;
   justify-content: center;
   padding: 0;
-  border: 0;
+  border: 1px solid transparent;
   border-radius: var(--radius-xs);
   background: transparent;
   color: var(--text-muted);
   cursor: pointer;
+  opacity: 0;
+  transition: opacity var(--transition-fast), border-color var(--transition-fast), background-color var(--transition-fast), color var(--transition-fast);
+}
+
+.translation-subline:hover .remove-translation-line,
+.translation-subline:focus-within .remove-translation-line,
+.remove-translation-line:focus-visible {
+  opacity: 1;
 }
 
 .remove-translation-line:hover {
   background: var(--status-error-surface);
   color: var(--status-error-text);
+}
+
+.remove-translation-line:focus-visible {
+  border-color: var(--border-focus);
+  outline: 2px solid var(--border-focus);
+  outline-offset: 1px;
 }
 
 .copy-line {
@@ -1389,8 +1428,16 @@ button {
   background: transparent;
   color: var(--text-muted);
   cursor: pointer;
-  opacity: 0.68;
+  opacity: 0;
   transition: opacity var(--transition-fast), border-color var(--transition-fast), background-color var(--transition-fast), color var(--transition-fast);
+}
+
+.line-text:hover .copy-line,
+.line-text:focus-within .copy-line,
+.translation-subline:hover .copy-line,
+.translation-subline:focus-within .copy-line,
+.copy-line:focus-visible {
+  opacity: 1;
 }
 
 .copy-line:hover,
@@ -1399,6 +1446,12 @@ button {
   background: var(--surface-card);
   color: var(--text-primary);
   opacity: 1;
+}
+
+.copy-line:focus-visible {
+  border-color: var(--border-focus);
+  outline: 2px solid var(--border-focus);
+  outline-offset: 1px;
 }
 
 .row-meta {
@@ -1427,13 +1480,28 @@ button {
   cursor: pointer;
   font-size: calc(11px * var(--editor-zoom));
   font-weight: 500;
-  transition: border-color var(--transition-fast), background-color var(--transition-fast), color var(--transition-fast);
+  opacity: 0;
+  transition: opacity var(--transition-fast), border-color var(--transition-fast), background-color var(--transition-fast), color var(--transition-fast);
+}
+
+.line-state-actions button.active,
+.lyric-row:hover .line-state-actions button,
+.lyric-row:focus-within .line-state-actions button,
+.lyric-row.selected .line-state-actions button,
+.line-state-actions button:focus-visible {
+  opacity: 1;
 }
 
 .line-state-actions button:hover {
   color: var(--text-primary);
   border-color: var(--border-strong);
   background: var(--surface-hover);
+}
+
+.line-state-actions button:focus-visible {
+  border-color: var(--border-focus);
+  outline: 2px solid var(--border-focus);
+  outline-offset: 1px;
 }
 
 .line-state-actions button.review-btn.active {
@@ -1517,6 +1585,12 @@ button {
   color: var(--text-primary);
 }
 
+.row-timing button:focus-visible {
+  border-color: var(--border-focus);
+  outline: 2px solid var(--border-focus);
+  outline-offset: 1px;
+}
+
 .row-timing .time-readout {
   height: calc(18px * var(--editor-zoom));
   padding: 0 2px;
@@ -1582,25 +1656,31 @@ button {
 }
 
 .row-delete {
-  position: absolute;
-  top: calc(6px * var(--editor-zoom));
-  left: calc(6px * var(--editor-zoom));
+  flex: 0 0 calc(22px * var(--editor-zoom));
   width: calc(22px * var(--editor-zoom));
   height: calc(22px * var(--editor-zoom));
+  margin-top: 2px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   border: 0;
   border-radius: var(--radius-xs);
   opacity: 0;
-  background: var(--surface-card);
+  background: transparent;
   color: var(--text-muted);
   cursor: pointer;
+  transition: opacity var(--transition-fast), background-color var(--transition-fast), color var(--transition-fast);
 }
 
 .lyric-row:hover .row-delete,
+.lyric-row:focus-within .row-delete,
 .row-delete:focus-visible {
   opacity: 1;
+}
+
+.row-delete:focus-visible {
+  outline: 2px solid var(--border-focus);
+  outline-offset: 1px;
 }
 
 .row-delete:hover {
@@ -1636,17 +1716,6 @@ button {
   color: var(--text-secondary);
   font-size: var(--text-xs);
   font-weight: 600;
-}
-
-.details-panel blockquote {
-  margin: 0;
-  padding: 6px 10px;
-  border-left: 2px solid var(--accent-primary);
-  border-radius: 0 var(--radius-xs) var(--radius-xs) 0;
-  background: var(--surface-field);
-  color: var(--text-primary);
-  font-size: var(--text-sm);
-  line-height: 1.5;
 }
 
 .section-title {
@@ -2507,6 +2576,10 @@ button {
     --details-panel-width: 272px;
   }
 
+  .editor-panel {
+    --original-column-width: clamp(180px, 30%, 360px);
+  }
+
   .brand-project,
   .brand-divider,
   .title-meta,
@@ -2923,9 +2996,12 @@ button {
   gap: 8px;
 }
 
-.animation-apply-all {
-  width: 100%;
-  margin-top: 2px;
+.plugins-batch-bar {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  padding-top: 4px;
+  border-top: 1px solid var(--border-subtle);
 }
 
 /* Studio Export Fields */
@@ -2996,7 +3072,7 @@ button {
 }
 
 .subline-studio-bar {
-  margin-top: calc(4px * var(--editor-zoom));
+  margin-top: calc(2px * var(--editor-zoom));
   padding-left: calc(28px * var(--editor-zoom));
   display: flex;
   align-items: center;
@@ -3004,7 +3080,7 @@ button {
 }
 
 .subline-anim-pill {
-  height: calc(21px * var(--editor-zoom));
+  height: calc(19px * var(--editor-zoom));
   display: inline-flex;
   align-items: center;
   gap: 4px;
@@ -3015,7 +3091,17 @@ button {
   color: var(--text-muted);
   font-size: calc(11px * var(--editor-zoom));
   cursor: pointer;
-  transition: border-color var(--transition-fast), background-color var(--transition-fast), color var(--transition-fast);
+  opacity: 0;
+  transition: opacity var(--transition-fast), border-color var(--transition-fast), background-color var(--transition-fast), color var(--transition-fast);
+}
+
+.subline-anim-pill.active,
+.translation-subline:hover .subline-anim-pill,
+.translation-subline:focus-within .subline-anim-pill,
+.translation-subline.selected .subline-anim-pill,
+.translation-subline.inspected .subline-anim-pill,
+.subline-anim-pill:focus-visible {
+  opacity: 1;
 }
 
 .subline-anim-pill:hover {
@@ -3024,31 +3110,16 @@ button {
   color: var(--text-primary);
 }
 
+.subline-anim-pill:focus-visible {
+  border-color: var(--border-focus);
+  outline: 2px solid var(--border-focus);
+  outline-offset: 1px;
+}
+
 .subline-anim-pill.active {
   border-color: rgba(79, 107, 255, 0.5);
   background: var(--accent-subtle);
   color: var(--status-info-text);
-}
-
-.subline-plugin-run {
-  width: calc(21px * var(--editor-zoom));
-  height: calc(21px * var(--editor-zoom));
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  padding: 0;
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-xs);
-  background: var(--surface-field);
-  color: var(--text-secondary);
-  cursor: pointer;
-  transition: border-color var(--transition-fast), background-color var(--transition-fast), color var(--transition-fast);
-}
-
-.subline-plugin-run:hover {
-  border-color: var(--accent-primary);
-  background: var(--accent-subtle);
-  color: var(--text-primary);
 }
 
 .animation-actions {
@@ -3058,8 +3129,16 @@ button {
   margin-top: 4px;
 }
 
-.animation-action-full {
-  width: 100%;
+.animation-actions-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.animation-actions-row > button {
+  flex: 1 1 auto;
+  min-width: 0;
 }
 
 .animation-clear-confirm {

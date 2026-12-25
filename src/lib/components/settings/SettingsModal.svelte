@@ -13,6 +13,8 @@
     settings: AppSettings;
     plugins: LuaPluginInfo[];
     pluginsDir: string;
+    hasOpenProject: boolean;
+    applyingPluginsToProject: boolean;
     onSaveSettings: (next: AppSettings) => Promise<void> | void;
     onRefreshPlugins: () => Promise<void> | void;
     onSavePlugin: (code: string, id: string | null) => Promise<string | null>;
@@ -20,6 +22,7 @@
     onDeletePlugin: (id: string) => Promise<void> | void;
     onImportPlugin: () => Promise<void> | void;
     onExportPlugin: (plugin: LuaPluginInfo) => Promise<void> | void;
+    onApplyPluginsToProject: () => Promise<void> | void;
     onClose: () => void;
     t: (key: TranslationKey, params?: TranslationParams) => string;
   }
@@ -28,6 +31,8 @@
     settings,
     plugins,
     pluginsDir,
+    hasOpenProject,
+    applyingPluginsToProject,
     onSaveSettings,
     onRefreshPlugins,
     onSavePlugin,
@@ -35,6 +40,7 @@
     onDeletePlugin,
     onImportPlugin,
     onExportPlugin,
+    onApplyPluginsToProject,
     onClose,
     t,
   }: Props = $props();
@@ -88,12 +94,15 @@
       <LuaPluginsManager
         {plugins}
         {pluginsDir}
+        {hasOpenProject}
+        applyingToProject={applyingPluginsToProject}
         onRefresh={onRefreshPlugins}
         onSave={onSavePlugin}
         onToggle={onTogglePlugin}
         onDelete={onDeletePlugin}
         onImport={onImportPlugin}
         onExport={onExportPlugin}
+        onApplyToProject={onApplyPluginsToProject}
         {t}
       />
     {/if}

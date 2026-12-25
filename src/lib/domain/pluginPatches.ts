@@ -5,6 +5,7 @@ import {
   MIN_ANIMATION_DURATION_FRAMES,
   TEXT_ANIMATION_ENTRANCES,
   TEXT_ANIMATION_EXITS,
+  hasActiveTextAnimation,
   normalizeTextAnimation,
 } from './studioAnimation.ts';
 
@@ -212,4 +213,171 @@ export function applyLuaAnimationPatches(
 
   const touchedCueIds = [...touched];
   return { appliedCount: touchedCueIds.length, touchedCueIds };
+}
+
+export type AnimationInspectorField =
+  | 'preset'
+  | 'entrance'
+  | 'entranceDurationFrames'
+  | 'exit'
+  | 'exitDurationFrames';
+
+export interface DispatchedLuaAnimationEvent {
+  type: LuaEventName;
+  previousValue: unknown;
+  newValue: unknown;
+}
+
+/**
+ * Determines which Lua cue animation events should fire after an inspector change.
+ * Duration updates emit their corresponding entrance/exit event with the animation
+ * type as `previousValue`/`newValue` so plugins inspecting either `event.newValue` or
+ * `ctx.cue.animation.*DurationFrames` stay synchronized.
+ */
+export function collectCueAnimationLuaEvents(
+  field: AnimationInspectorField,
+  previousConfig: TextAnimationConfig,
+  nextConfig: TextAnimationConfig,
+): DispatchedLuaAnimationEvent[] {
+  const events: DispatchedLuaAnimationEvent[] = [];
+
+  const entranceChanged =
+    (field === 'preset'
+      && (previousConfig.entrance !== nextConfig.entrance
+        || previousConfig.entranceDurationFrames !== nextConfig.entranceDurationFrames))
+    || (field === 'entrance' && previousConfig.entrance !== nextConfig.entrance)
+    || (field === 'entranceDurationFrames'
+      && previousConfig.entranceDurationFrames !== nextConfig.entranceDurationFrames);
+
+  if (entranceChanged) {
+    events.push({
+      type: 'cue.animation.entrance.changed',
+      previousValue: previousConfig.entrance,
+      newValue: nextConfig.entrance,
+    });
+  }
+
+  const exitChanged =
+    (field === 'preset'
+      && (previousConfig.exit !== nextConfig.exit
+        || previousConfig.exitDurationFrames !== nextConfig.exitDurationFrames))
+    || (field === 'exit' && previousConfig.exit !== nextConfig.exit)
+    || (field === 'exitDurationFrames'
+      && previousConfig.exitDurationFrames !== nextConfig.exitDurationFrames);
+
+  if (exitChanged) {
+    events.push({
+      type: 'cue.animation.exit.changed',
+      previousValue: previousConfig.exit,
+      newValue: nextConfig.exit,
+    });
+  }
+
+  return events;
+}
+
+export interface BatchLuaCueChange {
+  cueId: string;
+  animation: TextAnimationConfig | undefined;
+}
+
+export interface BatchLuaPluginResult {
+  status: 'applied' | 'no-changes' | 'no-cues' | 'no-active-plugins';
+  changedCues: BatchLuaCueChange[];
+  errors: LuaPluginError[];
+}
+
+function sameNormalizedAnimation(
+  a: TextAnimationConfig | undefined,
+  b: TextAnimationConfig | undefined,
+): boolean {
+  if (!a && !b) return true;
+  if (!a || !b) return false;
+  return (
+    a.entrance === b.entrance
+    && a.entranceDurationFrames === b.entranceDurationFrames
+    && a.entranceEasing === b.entranceEasing
+    && a.exit === b.exit
+    && a.exitDurationFrames === b.exitDurationFrames
+    && a.exitEasing === b.exitEasing
+  );
+}
+
+/**
+ * Runs enabled Lua plugins across all cues on `trackRole` in chronological order,
+ * mutating `workingProject` incrementally so downstream cues observe earlier patches,
+ * and returns the net set of cue animation changes relative to the initial state.
+ */
+export async function applyLuaPluginsToProjectBatch(
+  workingProject: VerseProject,
+  trackRole: SyncRole,
+  plugins: readonly LuaPluginInfo[],
+  runEvent: (request: RunLuaEventRequest) => Promise<RunLuaEventResponse>,
+): Promise<BatchLuaPluginResult> {
+  const enabledPlugins = plugins.filter((plugin) => plugin.enabled);
+  if (enabledPlugins.length === 0) {
+    return { status: 'no-active-plugins', changedCues: [], errors: [] };
+  }
+
+  const track = workingProject.syncTracks?.find((candidate) => candidate.role === trackRole);
+  if (!track || track.cues.length === 0) {
+    return { status: 'no-cues', changedCues: [], errors: [] };
+  }
+
+  const subscribedEvents = (
+    ['cue.animation.exit.changed', 'cue.animation.entrance.changed'] as const
+  ).filter((evType) =>
+    enabledPlugins.some((plugin) => plugin.events.includes('*') || plugin.events.includes(evType)),
+  );
+  if (subscribedEvents.length === 0) {
+    return { status: 'no-changes', changedCues: [], errors: [] };
+  }
+
+  const initialAnimations = new Map<string, TextAnimationConfig | undefined>();
+  for (const cue of track.cues) {
+    initialAnimations.set(
+      cue.id,
+      hasActiveTextAnimation(cue.animation) ? normalizeTextAnimation(cue.animation) : undefined,
+    );
+  }
+
+  const errors: LuaPluginError[] = [];
+  for (const cue of sortedCues(track.cues)) {
+    for (const evType of subscribedEvents) {
+      const context = buildCueAnimationEventContext(workingProject, trackRole, cue.id);
+      if (!context) continue;
+      const normalized = normalizeTextAnimation(cue.animation);
+      const val = evType === 'cue.animation.exit.changed' ? normalized.exit : normalized.entrance;
+      const response = await runEvent({
+        event: {
+          type: evType,
+          trackRole,
+          cueId: cue.id,
+          previousValue: val,
+          newValue: val,
+        },
+        context,
+      });
+      errors.push(...response.errors);
+      if (response.patches.length > 0) {
+        applyLuaAnimationPatches(workingProject, trackRole, response.patches, context);
+      }
+    }
+  }
+
+  const changedCues: BatchLuaCueChange[] = [];
+  for (const cue of track.cues) {
+    const finalAnimation = hasActiveTextAnimation(cue.animation)
+      ? normalizeTextAnimation(cue.animation)
+      : undefined;
+    if (!sameNormalizedAnimation(initialAnimations.get(cue.id), finalAnimation)) {
+      changedCues.push({ cueId: cue.id, animation: finalAnimation });
+    }
+  }
+
+  return {
+    status: changedCues.length > 0 ? 'applied' : 'no-changes',
+    changedCues,
+    errors,
+  };
 }

@@ -3,7 +3,9 @@ import test from 'node:test';
 import { createEmptyProject, createVariant, parseLyricsLocally } from '../src/lib/domain/lyrics.ts';
 import {
   applyLuaAnimationPatches,
+  applyLuaPluginsToProjectBatch,
   buildCueAnimationEventContext,
+  collectCueAnimationLuaEvents,
   createDefaultAppSettings,
   normalizeAppSettings,
 } from '../src/lib/domain/pluginPatches.ts';
@@ -100,4 +102,161 @@ test('constrói contexto ordenado de evento Lua e aplica apenas patches válidos
     exitDurationFrames: 12,
     exitEasing: 'cubic-in',
   });
+});
+
+test('collectCueAnimationLuaEvents dispara eventos ao alterar tipo, preset ou duração', () => {
+  const base = {
+    entrance: 'from-bottom',
+    entranceDurationFrames: 12,
+    entranceEasing: 'cubic-out',
+    exit: 'to-top',
+    exitDurationFrames: 12,
+    exitEasing: 'cubic-in',
+  };
+
+  assert.deepEqual(
+    collectCueAnimationLuaEvents('entranceDurationFrames', base, { ...base, entranceDurationFrames: 18 }),
+    [{ type: 'cue.animation.entrance.changed', previousValue: 'from-bottom', newValue: 'from-bottom' }],
+  );
+
+  assert.deepEqual(
+    collectCueAnimationLuaEvents('exitDurationFrames', base, { ...base, exitDurationFrames: 24 }),
+    [{ type: 'cue.animation.exit.changed', previousValue: 'to-top', newValue: 'to-top' }],
+  );
+
+  assert.deepEqual(
+    collectCueAnimationLuaEvents('entranceDurationFrames', base, { ...base }),
+    [],
+  );
+
+  assert.deepEqual(
+    collectCueAnimationLuaEvents('preset', base, { ...base, entrance: 'pop', exitDurationFrames: 18 }),
+    [
+      { type: 'cue.animation.entrance.changed', previousValue: 'from-bottom', newValue: 'pop' },
+      { type: 'cue.animation.exit.changed', previousValue: 'to-top', newValue: 'to-top' },
+    ],
+  );
+});
+
+test('applyLuaPluginsToProjectBatch aplica patches em lote em ordem cronológica e reporta estados vazios', async () => {
+  const project = createEmptyProject('Batch Lua');
+  const parsed = parseLyricsLocally('Line 1\nLine 2\nLine 3');
+  project.sourceSegments = parsed.sourceSegments;
+  project.translations = parsed.translations;
+  project.alignmentGroups = parsed.alignmentGroups;
+
+  const plugins = [
+    {
+      id: 'mirror',
+      name: 'Mirror',
+      description: '',
+      events: ['cue.animation.exit.changed'],
+      enabled: true,
+      code: '',
+      syntaxError: null,
+    },
+    {
+      id: 'disabled',
+      name: 'Disabled',
+      description: '',
+      events: ['*'],
+      enabled: false,
+      code: '',
+      syntaxError: null,
+    },
+  ];
+
+  // Sem cues sincronizados
+  const emptyResult = await applyLuaPluginsToProjectBatch(project, 'translation', plugins, async () => ({
+    patches: [],
+    errors: [],
+  }));
+  assert.equal(emptyResult.status, 'no-cues');
+
+  project.syncTracks = [{
+    id: 'tr',
+    role: 'translation',
+    cues: [
+      {
+        id: 'cue-2',
+        targetIds: [project.translations[1].id],
+        startUs: 1_000_000,
+        endUs: 2_000_000,
+        textMode: 'selected-variant',
+      },
+      {
+        id: 'cue-1',
+        targetIds: [project.translations[0].id],
+        startUs: 0,
+        endUs: 1_000_000,
+        textMode: 'selected-variant',
+        animation: {
+          entrance: 'none',
+          entranceDurationFrames: 12,
+          entranceEasing: 'cubic-out',
+          exit: 'to-top',
+          exitDurationFrames: 18,
+          exitEasing: 'cubic-in',
+        },
+      },
+    ],
+  }];
+
+  // Sem plugins ativos
+  const noActive = await applyLuaPluginsToProjectBatch(project, 'translation', [plugins[1]], async () => ({
+    patches: [],
+    errors: [],
+  }));
+  assert.equal(noActive.status, 'no-active-plugins');
+
+  const visitedCueOrder = [];
+  const batchResult = await applyLuaPluginsToProjectBatch(project, 'translation', plugins, async (req) => {
+    visitedCueOrder.push(req.context.cue.id);
+    if (req.context.cue.id === 'cue-1' && req.context.nextCue) {
+      return {
+        patches: [
+          { target: 'nextCue', field: 'entrance', value: 'from-bottom' },
+          {
+            target: 'nextCue',
+            field: 'entranceDurationFrames',
+            value: req.context.cue.animation?.exitDurationFrames ?? 12,
+          },
+        ],
+        errors: [{ pluginId: 'broken', pluginName: 'Broken', message: 'syntax error' }],
+      };
+    }
+    if (req.context.cue.id === 'cue-2') {
+      assert.deepEqual(req.context.cue.animation, {
+        entrance: 'from-bottom',
+        entranceDurationFrames: 18,
+        entranceEasing: 'cubic-out',
+        exit: 'none',
+        exitDurationFrames: 12,
+        exitEasing: 'cubic-in',
+      });
+    }
+    return { patches: [], errors: [] };
+  });
+
+  assert.deepEqual(visitedCueOrder, ['cue-1', 'cue-2']);
+  assert.equal(batchResult.status, 'applied');
+  assert.equal(batchResult.errors.length, 1);
+  assert.equal(batchResult.changedCues.length, 1);
+  assert.equal(batchResult.changedCues[0].cueId, 'cue-2');
+  assert.deepEqual(batchResult.changedCues[0].animation, {
+    entrance: 'from-bottom',
+    entranceDurationFrames: 18,
+    entranceEasing: 'cubic-out',
+    exit: 'none',
+    exitDurationFrames: 12,
+    exitEasing: 'cubic-in',
+  });
+
+  // Segunda execução com patch redundante em cue-2 deve retornar no-changes
+  const noopResult = await applyLuaPluginsToProjectBatch(project, 'translation', plugins, async () => ({
+    patches: [{ target: 'cue-2', field: 'entrance', value: 'from-bottom' }],
+    errors: [],
+  }));
+  assert.equal(noopResult.status, 'no-changes');
+  assert.equal(noopResult.changedCues.length, 0);
 });
