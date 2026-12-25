@@ -9,24 +9,30 @@
   interface Props {
     plugins: LuaPluginInfo[];
     pluginsDir: string;
+    hasOpenProject: boolean;
+    applyingToProject: boolean;
     onRefresh: () => Promise<void> | void;
     onSave: (code: string, id: string | null) => Promise<string | null>;
     onToggle: (id: string, enabled: boolean) => Promise<void> | void;
     onDelete: (id: string) => Promise<void> | void;
     onImport: () => Promise<void> | void;
     onExport: (plugin: LuaPluginInfo) => Promise<void> | void;
+    onApplyToProject: () => Promise<void> | void;
     t: (key: TranslationKey, params?: TranslationParams) => string;
   }
 
   let {
     plugins,
     pluginsDir,
+    hasOpenProject,
+    applyingToProject,
     onRefresh,
     onSave,
     onToggle,
     onDelete,
     onImport,
     onExport,
+    onApplyToProject,
     t,
   }: Props = $props();
 
@@ -35,6 +41,7 @@
   let saving = $state(false);
   let editorError = $state('');
   let confirmingDeleteId = $state<string | null>(null);
+  const hasEnabledPlugins = $derived(plugins.some((plugin) => plugin.enabled));
 
   function openNew() {
     editingPlugin = null;
@@ -197,5 +204,17 @@
         {/each}
       </ul>
     {/if}
+
+    <div class="plugins-batch-bar">
+      <button
+        type="button"
+        class="button secondary-sm"
+        disabled={applyingToProject || !hasOpenProject || !hasEnabledPlugins}
+        onclick={() => void onApplyToProject()}
+      >
+        <Icon name="play_arrow" size={14} />
+        <span>{applyingToProject ? t('pluginsApplyingToProject') : t('pluginsApplyToProject')}</span>
+      </button>
+    </div>
   </div>
 {/if}

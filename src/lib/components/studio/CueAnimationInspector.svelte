@@ -40,12 +40,10 @@
     syncedSublines: CueSublineOption[];
     selectedSublineIndex: number;
     hasAnyProjectAnimation: boolean;
-    hasEnabledAnimationPlugins: boolean;
     onSelectSubline: (index: number) => void;
     onChangeAnimation: (detail: AnimationChangeDetail) => void;
     onClearSubline: (cueId: string) => void;
     onClearAll: () => void;
-    onRunPluginsForCue: (cueId: string) => void;
     t: (key: TranslationKey, params?: TranslationParams) => string;
   }
 
@@ -53,12 +51,10 @@
     syncedSublines,
     selectedSublineIndex,
     hasAnyProjectAnimation,
-    hasEnabledAnimationPlugins,
     onSelectSubline,
     onChangeAnimation,
     onClearSubline,
     onClearAll,
-    onRunPluginsForCue,
     t,
   }: Props = $props();
 
@@ -265,28 +261,6 @@
       </div>
 
       <div class="animation-actions">
-        {#if hasEnabledAnimationPlugins}
-          <button
-            type="button"
-            class="button secondary-sm animation-action-full"
-            title={t('pluginsRunForCueTitle')}
-            onclick={() => onRunPluginsForCue(activeEntry.cue.id)}
-          >
-            <Icon name="bolt" size={14} />
-            <span>{t('pluginsRunForCue')}</span>
-          </button>
-        {/if}
-
-        <button
-          type="button"
-          class="button secondary-sm animation-action-full"
-          disabled={!hasCurrentAnimation}
-          onclick={() => onClearSubline(activeEntry.cue.id)}
-        >
-          <Icon name="layers_clear" size={14} />
-          <span>{t('animationClearSubline')}</span>
-        </button>
-
         {#if confirmingClearAll}
           <div class="animation-clear-confirm" role="alert">
             <span>{t('animationClearAllConfirm')}</span>
@@ -307,15 +281,26 @@
             </div>
           </div>
         {:else}
-          <button
-            type="button"
-            class="button quiet animation-action-full"
-            disabled={!hasAnyProjectAnimation}
-            onclick={() => { confirmingClearAll = true; }}
-          >
-            <Icon name="delete_sweep" size={14} />
-            <span>{t('animationClearAll')}</span>
-          </button>
+          <div class="animation-actions-row">
+            <button
+              type="button"
+              class="button secondary-sm"
+              disabled={!hasCurrentAnimation}
+              onclick={() => onClearSubline(activeEntry.cue.id)}
+            >
+              <Icon name="layers_clear" size={14} />
+              <span>{t('animationClearSubline')}</span>
+            </button>
+            <button
+              type="button"
+              class="button quiet"
+              disabled={!hasAnyProjectAnimation}
+              onclick={() => { confirmingClearAll = true; }}
+            >
+              <Icon name="delete_sweep" size={14} />
+              <span>{t('animationClearAll')}</span>
+            </button>
+          </div>
         {/if}
       </div>
     </div>

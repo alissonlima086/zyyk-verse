@@ -43,7 +43,9 @@
   import { createStudioProjectExport } from '#lib/domain/studioExport.ts';
   import {
     applyLuaAnimationPatches,
+    applyLuaPluginsToProjectBatch,
     buildCueAnimationEventContext,
+    collectCueAnimationLuaEvents,
     createDefaultAppSettings,
     type AppSettings,
     type LuaEventName,
@@ -123,6 +125,7 @@
   let appSettings = $state<AppSettings>(createDefaultAppSettings());
   let luaPlugins = $state<LuaPluginInfo[]>([]);
   let luaPluginsDir = $state('');
+  let applyingPluginsToProject = $state(false);
   let exportFormat = $state<ExportFormatOption>('srt');
   let exportContent = $state<ExportTrackTarget>('translation');
   let studioExportTitle = $state('');
@@ -296,17 +299,7 @@
     }
     return items;
   });
-  const hasEnabledAnimationPlugins = $derived(
-    luaPlugins.some(
-      (plugin) =>
-        plugin.enabled
-        && (
-          plugin.events.includes('*')
-          || plugin.events.includes('cue.animation.exit.changed')
-          || plugin.events.includes('cue.animation.entrance.changed')
-        ),
-    ),
-  );
+  const hasOpenProject = $derived(Boolean(filePath) || project.alignmentGroups.length > 0);
 
   $effect(() => {
     if (selectedGroupId !== lastSelectedGroupId) {
@@ -1753,7 +1746,7 @@
 
   function dispatchLuaAnimationEvents(
     cue: SyncCue,
-    eventsToFire: Array<{ type: LuaEventName; previousValue: string; newValue: string }>,
+    eventsToFire: Array<{ type: LuaEventName; previousValue: unknown; newValue: unknown }>,
     options: { createUndoCheckpoint: boolean; notifyIfNoChanges: boolean },
   ) {
     const subscribed = eventsToFire.filter((ev) =>
@@ -1823,35 +1816,11 @@
       : undefined;
     touch();
 
-    const eventsToFire: Array<{ type: LuaEventName; previousValue: string; newValue: string }> = [];
-    if (detail.field === 'preset') {
-      if (detail.previousConfig.entrance !== detail.nextConfig.entrance) {
-        eventsToFire.push({
-          type: 'cue.animation.entrance.changed',
-          previousValue: detail.previousConfig.entrance,
-          newValue: detail.nextConfig.entrance,
-        });
-      }
-      if (detail.previousConfig.exit !== detail.nextConfig.exit) {
-        eventsToFire.push({
-          type: 'cue.animation.exit.changed',
-          previousValue: detail.previousConfig.exit,
-          newValue: detail.nextConfig.exit,
-        });
-      }
-    } else if (detail.field === 'entrance' && detail.previousConfig.entrance !== detail.nextConfig.entrance) {
-      eventsToFire.push({
-        type: 'cue.animation.entrance.changed',
-        previousValue: detail.previousConfig.entrance,
-        newValue: detail.nextConfig.entrance,
-      });
-    } else if (detail.field === 'exit' && detail.previousConfig.exit !== detail.nextConfig.exit) {
-      eventsToFire.push({
-        type: 'cue.animation.exit.changed',
-        previousValue: detail.previousConfig.exit,
-        newValue: detail.nextConfig.exit,
-      });
-    }
+    const eventsToFire = collectCueAnimationLuaEvents(
+      detail.field,
+      detail.previousConfig,
+      detail.nextConfig,
+    );
 
     if (eventsToFire.length > 0) {
       dispatchLuaAnimationEvents(detail.cue, eventsToFire, {
@@ -1861,29 +1830,72 @@
     }
   }
 
-  function handleRunLuaPluginsForCue(cueId: string) {
-    const cue = activeTrack?.cues.find((candidate) => candidate.id === cueId);
-    if (!cue) return;
-    const normalized = normalizeTextAnimation(cue.animation);
-    dispatchLuaAnimationEvents(
-      cue,
-      [
-        {
-          type: 'cue.animation.exit.changed',
-          previousValue: normalized.exit,
-          newValue: normalized.exit,
-        },
-        {
-          type: 'cue.animation.entrance.changed',
-          previousValue: normalized.entrance,
-          newValue: normalized.entrance,
-        },
-      ],
-      {
-        createUndoCheckpoint: true,
-        notifyIfNoChanges: true,
-      },
-    );
+  async function handleApplyLuaPluginsToProject() {
+    if (applyingPluginsToProject) return;
+    if (!hasOpenProject) {
+      notify(t('pluginsApplyNoProject'));
+      return;
+    }
+    const enabledPlugins = luaPlugins.filter((plugin) => plugin.enabled);
+    if (enabledPlugins.length === 0) {
+      notify(t('pluginsApplyNoActivePlugins'));
+      return;
+    }
+    if (!activeTrack?.cues.length) {
+      notify(t('pluginsApplyNoSyncedCues'));
+      return;
+    }
+
+    const projectIdAtStart = project.metadata.id;
+    const versionAtStart = changeVersion;
+    applyingPluginsToProject = true;
+
+    try {
+      const result = await applyLuaPluginsToProjectBatch(
+        cloneProject(project),
+        syncRole,
+        enabledPlugins,
+        runLuaEvent,
+      );
+      if (project.metadata.id !== projectIdAtStart || changeVersion !== versionAtStart) return;
+
+      for (const err of result.errors) {
+        recordUiError(`lua plugin "${err.pluginName}"`, err.message);
+      }
+
+      if (result.changedCues.length > 0) {
+        remember(t('pluginAnimationSync'));
+        const targetTrack = project.syncTracks?.find((track) => track.role === syncRole);
+        if (targetTrack) {
+          const byId = new Map(targetTrack.cues.map((cue) => [cue.id, cue]));
+          for (const change of result.changedCues) {
+            const cue = byId.get(change.cueId);
+            if (cue) cue.animation = change.animation;
+          }
+        }
+        touch();
+        if (result.errors.length > 0) {
+          const first = result.errors[0];
+          notify(t('pluginsAppliedToProjectWithError', {
+            count: result.changedCues.length,
+            name: first.pluginName,
+            message: first.message,
+          }));
+        } else {
+          notify(t('pluginsAppliedToProject', { count: result.changedCues.length }));
+        }
+      } else if (result.errors.length > 0) {
+        const first = result.errors[0];
+        notify(t('pluginsSyntaxError', { name: first.pluginName, message: first.message }));
+      } else {
+        notify(t('pluginsNoChanges'));
+      }
+    } catch (error) {
+      recordUiError('apply lua plugins batch', error);
+      notify(t('pluginsActionFailed'));
+    } finally {
+      applyingPluginsToProject = false;
+    }
   }
 
   function handleClearSublineAnimation(cueId: string) {
@@ -2407,6 +2419,7 @@
                       <div
                         class="translation-subline"
                         class:timed={Boolean(translationLineCue)}
+                        class:selected={selectedGroupId === group.id && selectedSublineIndex === translationLineIndex}
                         class:inspected={appSettings.studioIntegrationEnabled && Boolean(translationLineCue) && detailsOpen && selectedGroupId === group.id && selectedSublineIndex === translationLineIndex}
                         class:playhead-subline-current={activeSublineIndex === translationLineIndex}
                       >
@@ -2433,22 +2446,6 @@
                               <Icon name="animation" size={13} />
                               <span>{animationSummaryLabel(translationLineCue.animation)}</span>
                             </button>
-                            {#if hasEnabledAnimationPlugins}
-                              <button
-                                type="button"
-                                class="subline-plugin-run"
-                                title={t('pluginsRunForCueTitle')}
-                                aria-label={t('pluginsRunForCueTitle')}
-                                onclick={(event) => {
-                                  event.stopPropagation();
-                                  selectedGroupId = group.id;
-                                  selectedSublineIndex = translationLineIndex;
-                                  handleRunLuaPluginsForCue(translationLineCue.id);
-                                }}
-                              >
-                                <Icon name="bolt" size={13} />
-                              </button>
-                            {/if}
                           </div>
                         {/if}
                         <div class="row-timing" class:timed={Boolean(translationLineCue)}>
@@ -2464,14 +2461,14 @@
                             <button type="button" onclick={(event) => { event.stopPropagation(); selectedGroupId = group.id; selectedSublineIndex = translationLineIndex; setCueBoundary(group, 'end', translationLineIndex); }} title={t('setSublineOut')}>{t('outPoint')}</button>
                             {#if translationLineCue}
                               <button type="button" class="remove-timing" onclick={(event) => { event.stopPropagation(); removeCue(group, translationLineIndex); }} title={t('removeTiming')} aria-label={t('removeTiming')}>
-                                <Icon name="close" size={14} />
+                                <Icon name="timer_off" size={14} />
                               </button>
                             {/if}
                           </div>
                         </div>
                         {#if translationLines(unit).length > 1}
                           <button type="button" class="remove-translation-line" onclick={(event) => { event.stopPropagation(); deleteTranslationLine(group, translationLineIndex); }} title={t('removeSubline')} aria-label={t('removeSublineNumber', { number: translationLineIndex + 1 })}>
-                            <Icon name="close" size={14} />
+                            <Icon name="delete" size={14} />
                           </button>
                         {/if}
                         <button type="button" class="insert-translation-line" onclick={(event) => { event.stopPropagation(); addTranslationLine(group, translationLineIndex); }} title={t('addSublineBelow')} aria-label={t('addSublineAfter', { number: translationLineIndex + 1 })}>
@@ -2537,10 +2534,6 @@
       </div>
       {#if selectedUnit && selectedGroup}
         <section>
-          <h2>{t('original')}</h2>
-          <blockquote>{sourcesFor(selectedGroup).map((source) => source.text).join(' / ')}</blockquote>
-        </section>
-        <section>
           <div class="section-title">
             <h2>{t('variants')}</h2>
             <button type="button" class="button quiet" onclick={() => addVariant(selectedUnit)}>
@@ -2578,19 +2571,17 @@
         </section>
         <section>
           <h2>{t('notes')}</h2>
-          <textarea class="notes" rows="6" bind:value={selectedUnit.notes} aria-label={t('notes')} onfocus={() => beginEdit(`notes-${selectedUnit.id}`, t('notesEdit'))} onbeforeinput={() => beginEdit(`notes-${selectedUnit.id}`, t('notesEdit'))} onblur={endEdit} oninput={touch} placeholder={t('notesPlaceholder')}></textarea>
+          <textarea class="notes" rows="3" bind:value={selectedUnit.notes} aria-label={t('notes')} onfocus={() => beginEdit(`notes-${selectedUnit.id}`, t('notesEdit'))} onbeforeinput={() => beginEdit(`notes-${selectedUnit.id}`, t('notesEdit'))} onblur={endEdit} oninput={touch} placeholder={t('notesPlaceholder')}></textarea>
         </section>
         {#if appSettings.studioIntegrationEnabled}
           <CueAnimationInspector
             syncedSublines={selectedGroupSyncedSublines}
             {selectedSublineIndex}
             {hasAnyProjectAnimation}
-            {hasEnabledAnimationPlugins}
             onSelectSubline={(idx) => { selectedSublineIndex = idx; }}
             onChangeAnimation={handleCueAnimationChange}
             onClearSubline={handleClearSublineAnimation}
             onClearAll={handleClearAllAnimations}
-            onRunPluginsForCue={handleRunLuaPluginsForCue}
             {t}
           />
         {/if}
@@ -2833,6 +2824,8 @@
     settings={appSettings}
     plugins={luaPlugins}
     pluginsDir={luaPluginsDir}
+    {hasOpenProject}
+    {applyingPluginsToProject}
     onSaveSettings={handleSaveSettings}
     onRefreshPlugins={refreshLuaPlugins}
     onSavePlugin={handleSaveLuaPlugin}
@@ -2840,6 +2833,7 @@
     onDeletePlugin={handleDeleteLuaPlugin}
     onImportPlugin={handleImportLuaPlugin}
     onExportPlugin={handleExportLuaPlugin}
+    onApplyPluginsToProject={handleApplyLuaPluginsToProject}
     onClose={() => { showSettings = false; }}
     {t}
   />
